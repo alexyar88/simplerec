@@ -1,0 +1,109 @@
+import Foundation
+import SimpleRecCore
+
+enum PreviewPlacement: String, Codable, CaseIterable, Identifiable {
+    case above, beside, behind, free
+    var id: String { rawValue }
+    var title: String {
+        switch self { case .above: return "Над текстом"; case .beside: return "Рядом со строкой"; case .behind: return "За текстом"; case .free: return "Свободно" }
+    }
+}
+
+struct ReadingLayout: Codable, Equatable {
+    var placement: PreviewPlacement = .above
+    var previewSize = 64.0
+    var opacity = 1.0
+    var previewX = 0.5
+    var previewY = 0.05
+    var textX = 0.5
+    var textY = 0.22
+    var cameraAlignment = 0.5
+    var fontSize = 34.0
+    var columnWidth = 440.0
+    // Optional for decoding layouts saved before resizable text areas were introduced.
+    var textAreaHeight: Double?
+    var showPreview = true
+    var previewLocked = false
+    var moveTogether = false
+}
+
+struct AppSettings: Codable {
+    var script = ""
+    var recording = RecordingOptions()
+    var cameraID = ""
+    var microphoneID = ""
+    var folderPath = ""
+    var folderBookmark: Data?
+    var speed = 130.0
+    var countdown = 3
+    // Read only during migration from versions with separate preview/file mirroring.
+    var mirrorPreview: Bool?
+    var cameraProfiles: [String: CameraSettings]?
+    var layout = ReadingLayout()
+    var layouts: [String: ReadingLayout] = [:]
+    // Optional so versions 1.0–1.1 migrate without losing scripts or recording settings.
+    var workspace: WorkspaceSettings?
+
+    mutating func prepareCameraProfiles() {
+        if cameraProfiles == nil {
+            // Keep the image the user last saw; the MP4 now uses that same image.
+            if let mirrorPreview { recording.mirrorOutput = mirrorPreview }
+            cameraProfiles = [:]
+        } else if let profile = cameraProfiles?[cameraID] {
+            profile.apply(to: &recording)
+        }
+        mirrorPreview = nil
+        rememberCurrentCamera()
+    }
+
+    mutating func rememberCurrentCamera() {
+        guard !cameraID.isEmpty else { return }
+        cameraProfiles?[cameraID] = CameraSettings(recording)
+    }
+}
+
+/// Only image adjustments belong to a camera. Audio, quality and destination stay shared.
+struct CameraSettings: Codable, Equatable {
+    var rotation: CameraRotation
+    var mirrored: Bool
+    var aspect: VideoAspect
+    var cropX: Double
+    var cropY: Double
+    var zoom: Double
+
+    init(_ options: RecordingOptions = RecordingOptions()) {
+        rotation = options.rotation; mirrored = options.mirrorOutput; aspect = options.aspect
+        cropX = options.cropX; cropY = options.cropY; zoom = options.zoom
+    }
+
+    func apply(to options: inout RecordingOptions) {
+        options.rotation = rotation; options.mirrorOutput = mirrored; options.aspect = aspect
+        options.cropX = cropX; options.cropY = cropY; options.zoom = zoom
+    }
+}
+
+struct SavedWindowFrame: Codable, Equatable {
+    var x: Double
+    var y: Double
+    var width: Double
+    var height: Double
+    init(_ rect: CGRect) { x = rect.minX; y = rect.minY; width = rect.width; height = rect.height }
+    var rect: CGRect { CGRect(x: x, y: y, width: width, height: height) }
+}
+
+struct WorkspaceSettings: Codable, Equatable {
+    var showPrompter = true
+    var showPreview = true
+    var prompterBackground = 0.88
+    var previewOpacity = 1.0
+    var prompterFrame: SavedWindowFrame?
+    var previewFrame: SavedWindowFrame?
+    var controlsFrame: SavedWindowFrame?
+}
+
+enum ScriptText {
+    static func wordCount(_ text: String) -> Int {
+        let spoken = text.replacingOccurrences(of: #"\[[^\]]*\]"#, with: "", options: .regularExpression)
+        return spoken.split { $0.isWhitespace || $0.isNewline }.count
+    }
+}

@@ -1,0 +1,65 @@
+import Foundation
+import AVFoundation
+
+public struct RecoverableRecording: Identifiable, Sendable {
+    public let manifest: RecordingManifest
+    public let folder: URL
+    public var id: UUID { manifest.id }
+    public var source: URL { folder.appendingPathComponent(manifest.partialName) }
+    public var bytes: Int64 { FileSpace.bytes(at: source) }
+}
+
+public enum RecordingRecovery {
+    public static func find(in folder: URL) -> [RecoverableRecording] {
+        guard let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) else { return [] }
+        return files.filter { $0.lastPathComponent.hasPrefix(".simplerec-") && $0.pathExtension == "json" }.compactMap { journal in
+            guard let data = try? Data(contentsOf: journal), let manifest = try? JSONDecoder().decode(RecordingManifest.self, from: data),
+                  safeName(manifest.partialName), safeName(manifest.finalName),
+                  journal.lastPathComponent == manifest.journalURL(in: folder).lastPathComponent,
+                  FileManager.default.fileExists(atPath: folder.appendingPathComponent(manifest.partialName).path) else { return nil }
+            return RecoverableRecording(manifest: manifest, folder: folder)
+        }.sorted { $0.manifest.created > $1.manifest.created }
+    }
+    private static func safeName(_ name: String) -> Bool {
+        !name.isEmpty && !name.contains("/") && !name.contains("\\") && name != "." && name != ".."
+    }
+    public static func recover(_ item: RecoverableRecording) async throws -> RecordingResult {
+        let asset = AVURLAsset(url: item.source)
+        guard let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough) else {
+            throw RecordingError.message("В этой записи ещё нет завершённого фрагмента. Исходные данные оставлены в папке.")
+        }
+        let suffix = UUID().uuidString.prefix(8)
+        let output = item.folder.appendingPathComponent("Восстановлено_\(item.manifest.finalName.dropLast(4))_\(suffix).mp4")
+        exporter.outputURL = output
+        exporter.outputFileType = .mp4
+        exporter.shouldOptimizeForNetworkUse = false
+        // A crash can leave audio fragments ahead of video. Export only their common
+        // playable interval; otherwise the recovered movie ends on missing video frames.
+        guard let video = try await asset.loadTracks(withMediaType: .video).first else {
+            throw RecordingError.message("В незавершённом файле пока нет доступных видеокадров.")
+        }
+        var end = CMTimeRangeGetEnd(try await video.load(.timeRange))
+        if item.manifest.includesAudio {
+            guard let audio = try await asset.loadTracks(withMediaType: .audio).first else {
+                throw RecordingError.message("В незавершённом файле пока нет звуковой дорожки.")
+            }
+            end = CMTimeMinimum(end, CMTimeRangeGetEnd(try await audio.load(.timeRange)))
+        }
+        guard end.isNumeric, end > .zero else {
+            throw RecordingError.message("В файле пока нет завершённого фрагмента для восстановления.")
+        }
+        exporter.timeRange = CMTimeRange(start: .zero, duration: end)
+        await withCheckedContinuation { continuation in exporter.exportAsynchronously { continuation.resume() } }
+        guard exporter.status == .completed else {
+            // Incomplete recovery output is ours, source and journal always remain.
+            try? FileManager.default.removeItem(at: output)
+            throw exporter.error ?? RecordingError.message("Не удалось восстановить запись. Исходные данные оставлены в папке.")
+        }
+        let info: (duration: Double, size: CGSize)
+        do { info = try await MediaValidation.inspect(output, requiresAudio: item.manifest.includesAudio) }
+        catch { try? FileManager.default.removeItem(at: output); throw error }
+        // Remove only the manifest after verified recovery; retain the source until user cleans it explicitly.
+        try? FileManager.default.removeItem(at: item.manifest.journalURL(in: item.folder))
+        return RecordingResult(url: output, duration: info.duration, bytes: FileSpace.bytes(at: output), size: info.size)
+    }
+}
