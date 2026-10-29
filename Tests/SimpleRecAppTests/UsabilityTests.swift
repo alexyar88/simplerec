@@ -1,7 +1,7 @@
 import XCTest
 import AVFoundation
 import AppKit
-import SimpleRecCore
+@testable import SimpleRecCore
 @testable import SimpleRec
 
 final class MemoryPreferences: UserDefaults {
@@ -42,16 +42,226 @@ final class UsabilityTests: XCTestCase {
         AppModel(engine: capture, preferences: preferences, runUpdates: false, authorizeMedia: { _ in true })
     }
 
+    @MainActor func testFittingScriptStaysStillDuringRecordingAndKeyboardNavigation() async {
+        let capture = FakeCapture(), model = makeModel(capture)
+        model.settings.script = "Первый тезис.\nВторой тезис."
+        model.setMetrics(height: 100, viewportHeight: 100, paragraphs: [0, 50])
+        XCTAssertTrue(model.scriptFitsViewport)
+        model.togglePrompter()
+        XCTAssertFalse(model.playing)
+        capture.emit(.started("notes.mp4"))
+        model.seconds = 1
+        model.advancePrompter(by: 1)
+        model.togglePrompter()
+        model.manualScroll(80)
+        model.rewindParagraph(forward: true)
+        XCTAssertEqual(model.scrollOffset, 0)
+        XCTAssertFalse(model.playing)
+        XCTAssertFalse(model.textFinished)
+        XCTAssertEqual(model.status, "Идёт запись")
+        XCTAssertEqual(capture.stops, 0)
+    }
+
+    @MainActor func testEnlargingWindowStopsScrollingAndShowsWholeTextWithoutStoppingVideo() async {
+        let capture = FakeCapture(), model = makeModel(capture)
+        model.settings.script = "Первый абзац.\nВторой абзац."
+        model.setMetrics(height: 600, viewportHeight: 200, paragraphs: [0, 300])
+        capture.emit(.started("long-script.mp4"))
+        model.seconds = 1
+        model.advancePrompter(by: 0.1)
+        XCTAssertGreaterThan(model.scrollOffset, 0)
+        model.setMetrics(height: 600, viewportHeight: 640, paragraphs: [0, 300])
+        model.advancePrompter(by: 1)
+        XCTAssertEqual(model.scrollOffset, 0)
+        XCTAssertFalse(model.playing)
+        XCTAssertFalse(model.textFinished)
+        XCTAssertEqual(model.phase, .recording)
+        XCTAssertEqual(capture.stops, 0)
+        model.setMetrics(height: 600, viewportHeight: 200, paragraphs: [0, 300])
+        model.advancePrompter(by: 1)
+        XCTAssertFalse(model.playing, "Shrinking the window must not unexpectedly resume scrolling")
+        model.togglePrompter()
+        model.advancePrompter(by: 0.1)
+        XCTAssertTrue(model.playing)
+        XCTAssertGreaterThan(model.scrollOffset, 0)
+    }
+
+    @MainActor func testFontAndScriptChangesRecomputeFitWithoutUsingOldMetrics() async {
+        let model = makeModel()
+        model.settings.script = "Тезисы для записи"
+        model.setMetrics(height: 500, viewportHeight: 300, paragraphs: [0])
+        model.togglePrompter()
+        XCTAssertTrue(model.playing)
+        model.settings.layout.fontSize = 14
+        model.setMetrics(height: 160, viewportHeight: 300, paragraphs: [0])
+        XCTAssertTrue(model.scriptFitsViewport)
+        XCTAssertFalse(model.playing)
+        model.settings.script = "Новый длинный сценарий"
+        XCTAssertFalse(model.scriptFitsViewport, "New text needs its own layout measurements")
+        model.setMetrics(height: 800, viewportHeight: 300, paragraphs: [0])
+        model.togglePrompter()
+        XCTAssertTrue(model.playing)
+        model.setMetrics(height: 800, viewportHeight: 900, paragraphs: [0])
+        XCTAssertFalse(model.playing)
+        model.settings.layout.fontSize = 64
+        XCTAssertFalse(model.scriptFitsViewport, "A different font size needs new measurements")
+    }
+
+    @MainActor func testPromptTextViewReportsHeightOnlyResizeAndActualTextLayout() async {
+        let model = makeModel()
+        model.settings.script = "Первый тезис\nВторой тезис\nТретий тезис"
+        let view = PromptTextView(frame: CGRect(x: 0, y: 0, width: 400, height: 30))
+        var latestHeight = 0.0
+        var latestViewportHeight = 0.0
+        view.onMetrics = { height, viewportHeight, paragraphs in
+            latestHeight = height; latestViewportHeight = viewportHeight
+            model.setMetrics(height: height, viewportHeight: viewportHeight, paragraphs: paragraphs)
+        }
+        view.configure(text: model.settings.script, size: 24, offset: 0)
+        XCTAssertGreaterThan(latestHeight, 30)
+        XCTAssertFalse(model.scriptFitsViewport)
+        model.togglePrompter()
+        XCTAssertTrue(model.playing)
+        let measuredHeight = latestHeight
+        view.setFrameSize(CGSize(width: 400, height: measuredHeight + 20))
+        view.needsLayout = true
+        view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(latestViewportHeight, measuredHeight + 20, accuracy: 0.5)
+        XCTAssertEqual(latestHeight, measuredHeight, accuracy: 0.5)
+        XCTAssertTrue(model.scriptFitsViewport)
+        XCTAssertFalse(model.playing)
+        XCTAssertEqual(model.scrollOffset, 0)
+    }
+
+    @MainActor func testResolutionReflectsCropAndRotationButNotCompression() async {
+        let capture = FakeCapture(), model = makeModel(capture)
+        capture.snapshot.sourceSize = CGSize(width: 1920, height: 1080)
+        capture.emit(.connected)
+        model.settings.recording.aspect = .landscape
+        for quality in VideoQuality.allCases {
+            model.settings.recording.quality = quality
+            XCTAssertEqual(model.recordingResolution, CGSize(width: 1920, height: 1080))
+            XCTAssertTrue(model.recordingResolutionLabel.contains("1080p"))
+        }
+        model.settings.recording.aspect = .portrait
+        XCTAssertEqual(model.recordingResolution, CGSize(width: 594, height: 1056))
+        XCTAssertFalse(model.recordingResolutionLabel.contains("1080p"), "A cropped frame must not be labelled Full HD")
+        model.rotateCamera()
+        XCTAssertEqual(model.recordingResolution, CGSize(width: 1080, height: 1920))
+        XCTAssertTrue(model.recordingResolutionLabel.contains("1080p"))
+        model.settings.recording.zoom = 1.5
+        XCTAssertEqual(model.recordingResolution, CGSize(width: 720, height: 1280))
+        XCTAssertTrue(model.recordingResolutionLabel.contains("720p"))
+        model.disconnect()
+        XCTAssertNil(model.recordingResolution, "Do not show an old camera's dimensions when disconnected")
+    }
+
+    @MainActor func testResolutionWaitsForNewCameraFrames() async {
+        let capture = FakeCapture(), model = makeModel(capture)
+        capture.snapshot.sourceSize = CGSize(width: 1920, height: 1080)
+        capture.emit(.connected)
+        XCTAssertNotNil(model.recordingResolution)
+        model.selectCamera("camera-b")
+        XCTAssertNil(model.recordingResolution, "Reconnection must hide stale dimensions")
+        for _ in 0..<10 { await Task.yield() }
+        capture.snapshot.sourceSize = .zero
+        capture.snapshot.outputSize = .zero
+        capture.emit(.connected)
+        XCTAssertNil(model.recordingResolution, "A running session may not have delivered its first frame yet")
+    }
+
     @MainActor func testFirstPrimaryActionOnlyConnectsCamera() async {
         let capture = FakeCapture(), model = makeModel(capture)
+        model.setPreviewVisible(false)
         XCTAssertEqual(model.primaryTitle, "Включить камеру")
         model.performPrimaryAction()
         for _ in 0..<10 { await Task.yield() }
         XCTAssertEqual(capture.connections, ["camera-a"])
         XCTAssertEqual(capture.starts, 0, "Connecting must never silently start a recording")
+        XCTAssertTrue(model.workspace.showPreview, "Camera preparation must reveal the frame to check")
         capture.emit(.connected)
         XCTAssertEqual(model.primaryTitle, "Записать")
         XCTAssertEqual(model.phase, .idle)
+    }
+
+    @MainActor func testRehearsalRevealsHiddenTextWithoutRecording() async {
+        let capture = FakeCapture(), model = makeModel(capture)
+        model.settings.script = "Текст для репетиции"
+        model.setPrompterVisible(false)
+        model.togglePrompter()
+        XCTAssertTrue(model.workspace.showPrompter)
+        XCTAssertTrue(model.playing)
+        XCTAssertEqual(capture.starts, 0)
+        XCTAssertTrue(capture.connections.isEmpty)
+        model.togglePrompter()
+        XCTAssertFalse(model.playing)
+        XCTAssertTrue(model.workspace.showPrompter)
+    }
+
+    @MainActor func testPrimaryActionCannotConnectCameraBehindEditor() async {
+        let capture = FakeCapture(), model = makeModel(capture)
+        model.present(.script)
+        model.performPrimaryAction()
+        for _ in 0..<10 { await Task.yield() }
+        XCTAssertFalse(model.connecting)
+        XCTAssertTrue(capture.connections.isEmpty)
+        XCTAssertEqual(capture.starts, 0)
+    }
+
+    @MainActor func testSavedVideoDoesNotMaskCurrentCameraStatusOrWarning() async {
+        let capture = FakeCapture(), model = makeModel(capture)
+        let file = URL(fileURLWithPath: "/tmp/saved-video.mp4")
+        capture.emit(.connected)
+        capture.emit(.saved(RecordingResult(url: file, duration: 10, bytes: 1000, size: .zero), warning: "Камера отключена"))
+        XCTAssertEqual(model.savedFileMessage, "Сохранена часть записи")
+        XCTAssertTrue(model.savedFileWasInterrupted)
+        XCTAssertEqual(model.errorMessage, "Камера отключена")
+        model.errorMessage = nil
+        model.disconnect()
+        XCTAssertEqual(model.status, "Камера выключена.")
+        model.performPrimaryAction()
+        XCTAssertTrue(model.connecting)
+        XCTAssertEqual(model.status, model.connectionStatus)
+        XCTAssertEqual(model.lastFile, file)
+    }
+
+    @MainActor func testNextRecordingKeepsPreviousFileAvailableAfterFailure() async {
+        let capture = FakeCapture(), model = makeModel(capture)
+        let previous = URL(fileURLWithPath: "/tmp/previous-video.mp4")
+        model.lastFile = previous
+        model.settings.countdown = 0
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("SimpleRec-retain-test-\(UUID().uuidString)")
+        model.settings.folderPath = folder.path
+        defer { try? FileManager.default.removeItem(at: folder) }
+        capture.emit(.connected)
+        let started = expectation(description: "New recording started")
+        capture.onStart = { started.fulfill() }
+        model.performPrimaryAction()
+        await fulfillment(of: [started], timeout: 5)
+        XCTAssertEqual(model.lastFile, previous)
+        capture.emit(.failed("Camera disconnected"))
+        XCTAssertEqual(model.lastFile, previous)
+        XCTAssertEqual(model.phase, .idle)
+    }
+
+    @MainActor func testCancelCountdownDoesNotStartRecordingOrLosePreviousFile() async {
+        let capture = FakeCapture(), model = makeModel(capture)
+        let previous = URL(fileURLWithPath: "/tmp/previous-video.mp4")
+        model.lastFile = previous
+        model.settings.countdown = 10
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("SimpleRec-countdown-test-\(UUID().uuidString)")
+        model.settings.folderPath = folder.path
+        defer { try? FileManager.default.removeItem(at: folder) }
+        capture.emit(.connected)
+        let countdown = expectation(description: "Countdown shown")
+        let subscription = model.$phase.sink { if case .countdown = $0 { countdown.fulfill() } }
+        defer { subscription.cancel() }
+        model.performPrimaryAction()
+        await fulfillment(of: [countdown], timeout: 5)
+        model.performPrimaryAction()
+        XCTAssertEqual(model.phase, .idle)
+        XCTAssertEqual(capture.starts, 0)
+        XCTAssertEqual(model.lastFile, previous)
     }
 
     @MainActor func testDeviceSelectionReconnectsWithoutExtraButton() async {

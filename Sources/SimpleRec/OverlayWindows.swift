@@ -50,7 +50,7 @@ struct OverlayContent: View {
             .overlay(alignment: .topTrailing) { closeButton }
             .overlay { messages }
             .onHover { hovering = $0 }
-            .preferredColorScheme(.dark).tint(.purple)
+            .preferredColorScheme(.dark).tint(DeskStyle.accent)
             .help(kind == .prompter ? "Перетащите текст. Размер — за края и углы, прокрутка — колёсиком." : "Перетащите изображение. Размер — за края и углы.")
             .accessibilityAction(named: Text(kind == .prompter ? "Скрыть суфлёр" : "Скрыть превью"), hide)
     }
@@ -64,7 +64,10 @@ struct OverlayContent: View {
                 if model.hasScript {
                     TeleprompterView(model: model)
                         .padding(.horizontal, 6).padding(.vertical, 14)
-                        .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.92), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
+                        .mask {
+                            if model.scriptFitsViewport { Rectangle() }
+                            else { LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.92), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom) }
+                        }
                 }
             }
         }

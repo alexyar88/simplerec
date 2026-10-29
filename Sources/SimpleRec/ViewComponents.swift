@@ -18,28 +18,37 @@ struct CameraImage: View {
     }
 }
 
+/// Meter uses a decibel scale so an ordinary speaking voice is visible.
 struct AudioMeter: View {
     let level: Float
     let enabled: Bool
     var compact = false
+    private var signal: Float { level.isFinite ? min(1, max(0, level)) : 0 }
+    private var fraction: Double { min(1, max(0, (20 * log10(Double(max(signal, 0.001))) + 60) / 60)) }
+    private var caption: String { signal > 0.9 ? "Слишком громко" : (signal < 0.005 ? "Проверьте звук" : "Звук есть") }
     var body: some View {
         HStack(spacing: 7) {
             Image(systemName: enabled ? "mic" : "mic.slash")
                 .foregroundStyle(enabled ? Color.secondary : .orange)
             if enabled {
                 GeometryReader { geometry in
-                    Capsule().fill(.quaternary)
-                    Capsule().fill(level > 0.9 ? Color.orange : Color.green)
-                        .frame(width: max(2, geometry.size.width * CGFloat(level)))
-                }.frame(height: 4)
+                    HStack(spacing: 2) {
+                        ForEach(0..<16, id: \.self) { index in
+                            RoundedRectangle(cornerRadius: 1.5)
+                                .fill(Double(index) / 16 < fraction ? (index > 13 ? Color.orange : DeskStyle.success) : Color.white.opacity(0.10))
+                                .frame(width: max(1, (geometry.size.width - 30) / 16))
+                        }
+                    }
+                }.frame(minWidth: 45, maxWidth: 120).frame(height: 7)
             }
             if !compact || !enabled {
-                Text(enabled ? (level > 0.9 ? "Слишком громко" : "Микрофон") : "Без звука")
+                Text(enabled ? caption : "Без звука")
                     .font(.caption).foregroundStyle(enabled ? Color.secondary : .orange)
+                    .fixedSize()
             }
-        }.help(enabled ? "Уровень микрофона" : "Видео записывается без звука. Включить микрофон можно в настройках.")
+        }.help(enabled ? "Скажите несколько слов: индикатор должен двигаться. Оранжевый — слишком громко." : "Видео записывается без звука. Включить микрофон можно в настройках.")
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(enabled ? "Уровень микрофона \(Int(level * 100)) процентов" : "Запись без звука")
+            .accessibilityLabel(enabled ? "Микрофон: \(caption)" : "Запись без звука")
     }
 }
 
@@ -89,5 +98,50 @@ struct RecordingErrorAlert: ViewModifier {
             }
             Button("Понятно", role: .cancel) { model.errorMessage = nil; model.permissionHelp = false }
         } message: { Text(model.errorMessage ?? "") }
+    }
+}
+
+/// Shared palette keeps controls legible even when the main window is inactive.
+enum DeskStyle {
+    static let background = Color(red: 0.075, green: 0.082, blue: 0.10)
+    static let accent = Color(red: 0.65, green: 0.60, blue: 1)
+    static let action = Color(red: 0.39, green: 0.32, blue: 0.76)
+    static let record = Color(red: 0.86, green: 0.22, blue: 0.28)
+    static let success = Color(red: 0.35, green: 0.83, blue: 0.64)
+}
+
+extension View {
+    func deskCard() -> some View {
+        padding(14)
+            .background(Color.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.065)))
+    }
+}
+
+struct RecordActionStyle: ButtonStyle {
+    let color: Color
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(.white)
+            .padding(.horizontal, 14).padding(.vertical, 11)
+            .background(LinearGradient(colors: [enabled ? color : Color(white: 0.25), enabled ? color.opacity(0.85) : Color(white: 0.22)], startPoint: .top, endPoint: .bottom), in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(configuration.isPressed ? 0.06 : 0.16)))
+            .brightness(configuration.isPressed ? -0.08 : 0)
+            .opacity(enabled ? 1 : 0.7)
+            .contentShape(RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+struct WindowToggleStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button { configuration.isOn.toggle() } label: {
+            configuration.label
+                .foregroundStyle(configuration.isOn ? DeskStyle.accent : Color.secondary)
+                .padding(.horizontal, 10).padding(.vertical, 7)
+                .background(configuration.isOn ? DeskStyle.accent.opacity(0.12) : Color.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(configuration.isOn ? DeskStyle.accent.opacity(0.23) : Color.white.opacity(0.08)))
+        }.buttonStyle(.plain).accessibilityValue(configuration.isOn ? "Показано" : "Скрыто")
+            .accessibilityAddTraits(configuration.isOn ? .isSelected : [])
     }
 }

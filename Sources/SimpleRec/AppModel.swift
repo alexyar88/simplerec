@@ -21,11 +21,16 @@ final class AppModel: ObservableObject {
             if oldValue.recording != settings.recording { settings.rememberCurrentCamera() }
             scheduleSave()
             if oldValue.recording != settings.recording, !phase.busy { engine.updateOptions(settings.recording) }
+            if oldValue.script != settings.script || oldValue.layout.fontSize != settings.layout.fontSize { scriptFitsViewport = false }
             if oldValue.script != settings.script { updateScriptMetrics(); resetPrompter() }
+            if oldValue.microphoneID != settings.microphoneID || oldValue.recording.includeAudio != settings.recording.includeAudio {
+                deviceChanged()
+            }
         }
     }
     @Published var sheet: AppSheet?
     @Published var appearanceOpen = false
+    @Published var controlsAvailableHeight: CGFloat = 800
     @Published private(set) var wordCount = 0
     @Published private(set) var hasScript = false
     @Published var permissionHelp = false
@@ -44,12 +49,17 @@ final class AppModel: ObservableObject {
     @Published var droppedFrames = 0
     @Published var fileName = "Новая запись.mp4"
     @Published var lastFile: URL?
+    @Published private(set) var savedFileMessage = "Видео сохранено"
+    @Published private(set) var savedFileWasInterrupted = false
+    @Published private(set) var savedFileDetails = ""
     @Published var notice = "Камера выключена"
     @Published var errorMessage: String?
     @Published var playing = false
     @Published var scrollOffset = 0.0
     @Published var textFinished = false
+    @Published private(set) var scriptFitsViewport = false
     @Published var recoveries: [RecoverableRecording] = []
+    @Published private(set) var scanningRecovery = false
     @Published var recoveringID: UUID?
     var textHeight: Double = 100
     var paragraphOffsets: [Double] = [0]
@@ -59,10 +69,18 @@ final class AppModel: ObservableObject {
     let engine: any CaptureDriving
     private let preferences: UserDefaults
     private let authorizeMedia: (AVMediaType) async -> Bool
+    private let prepareFolder: (URL) async throws -> Void
+    private let countdownDelay: () async throws -> Void
     private var revision = -1
     private var timer: Timer?
     private var lastTick = CFAbsoluteTimeGetCurrent()
     private var countdownTask: Task<Void, Never>?
+    private var preparationID: UUID?
+    private var connectionTask: Task<Void, Never>?
+    private var intentionallyDisconnected = false
+    private var folderScanTask: Task<Void, Never>?
+    private var folderScanID: UUID?
+    private var lastRecoveryFolder: URL?
     private var persistence: DispatchWorkItem?
     private var activity: NSObjectProtocol?
     private var keyboardMonitor: Any?
@@ -73,13 +91,32 @@ final class AppModel: ObservableObject {
     @Published var freeBytes: Int64 = 0
 
     init(engine: any CaptureDriving = CaptureEngine(), preferences: UserDefaults = .standard,
-         runUpdates: Bool = true, authorizeMedia: ((AVMediaType) async -> Bool)? = nil) {
+         runUpdates: Bool = true, authorizeMedia: ((AVMediaType) async -> Bool)? = nil,
+         prepareFolder: @escaping (URL) async throws -> Void = { folder in
+             try await Task.detached(priority: .userInitiated) { try FileSpace.prepare(folder) }.value
+         }, countdownDelay: @escaping () async throws -> Void = { try await Task.sleep(nanoseconds: 1_000_000_000) }) {
         self.engine = engine
         self.preferences = preferences
         self.authorizeMedia = authorizeMedia ?? Self.authorize
+        self.prepareFolder = prepareFolder
+        self.countdownDelay = countdownDelay
         if let data = preferences.data(forKey: "settings.v1"),
            let loaded = try? JSONDecoder().decode(AppSettings.self, from: data) { settings = loaded }
-        else { settings = AppSettings() }
+        else {
+            if let damaged = preferences.data(forKey: "settings.v1") {
+                preferences.set(damaged, forKey: "settings.unreadable")
+            }
+            if let backup = preferences.data(forKey: "settings.backup"),
+               let loaded = try? JSONDecoder().decode(AppSettings.self, from: backup) {
+                settings = loaded
+                errorMessage = "Не удалось прочитать последние настройки. Восстановлена предыдущая копия; проверьте текст перед записью."
+            } else {
+                settings = AppSettings()
+                if preferences.data(forKey: "settings.v1") != nil {
+                    errorMessage = "Файл настроек повреждён. Исходные данные сохранены для восстановления. Проверьте сценарий и папку записи."
+                }
+            }
+        }
         settings.prepareCameraProfiles()
         // The old coupled-drag control is retired; both elements remain individually movable.
         settings.layout.moveTogether = false
@@ -129,30 +166,80 @@ final class AppModel: ObservableObject {
         case .countdown(let n): return "Начало через \(n)…"
         case .starting: return "Ожидание первого кадра…"
         case .recording:
-            if !hasScript { return "Идёт запись" }
+            if !hasScript || scriptFitsViewport { return "Идёт запись" }
             if textFinished { return "Текст закончился · запись идёт" }
             return playing ? "Идёт запись" : "Текст на паузе · запись идёт"
         case .finishing: return "Завершение и проверка MP4…"
         }
     }
     var estimatedSize: String { Self.sizeString(settings.recording.quality.estimatedBytes(minutes: 30)) }
+    var recordingResolution: CGSize? {
+        guard connected, !connecting, sourceSize.width > 0, sourceSize.height > 0 else { return nil }
+        return CropGeometry(source: sourceSize, options: settings.recording).output
+    }
+    var recordingResolutionLabel: String {
+        guard let size = recordingResolution else { return connecting || connected ? "Определяется…" : "Камера выключена" }
+        let pixels = "\(Int(size.width)) × \(Int(size.height))"
+        switch (Int(min(size.width, size.height)), Int(max(size.width, size.height))) {
+        case (1080, 1920): return "\(pixels) · Full HD (1080p)"
+        case (720, 1280): return "\(pixels) · HD (720p)"
+        default: return "\(pixels) пикс."
+        }
+    }
     var scriptDuration: String { Self.timeString(Double(wordCount) / max(1, settings.speed) * 60) }
+    var scriptSummary: String { "\(ScriptText.wordCountLabel(wordCount)) · ≈ \(scriptDuration)" }
+    var scriptProgress: Double {
+        guard hasScript, !scriptFitsViewport else { return 0 }
+        if textFinished { return 1 }
+        return min(1, max(0, scrollOffset / max(1, textHeight - settings.layout.fontSize * 1.4)))
+    }
+    var scriptPositionLabel: String {
+        if scriptFitsViewport { return "Весь текст виден" }
+        if textFinished { return "Текст прочитан" }
+        if scrollOffset < 1 && !playing { return "В начале" }
+        return "\(playing ? "Прокрутка" : "Пауза") · \(Int(scriptProgress * 100))%"
+    }
+    var cameraName: String { cameras.first(where: { $0.id == settings.cameraID })?.name ?? "Камера не найдена" }
+    var microphoneName: String {
+        guard settings.recording.includeAudio else { return "Запись без звука" }
+        return microphones.first(where: { $0.id == settings.microphoneID })?.name ?? "Микрофон не найден"
+    }
+    var recordingHint: String {
+        switch phase {
+        case .idle:
+            if connecting { return "Дождитесь изображения с камеры." }
+            if !connected { return "Сначала проверьте кадр и звук." }
+            let start = settings.countdown == 0 ? "Без отсчёта" : "Отсчёт \(settings.countdown) с"
+            if hasScript && scriptFitsViewport { return "\(start) · текст останется неподвижным" }
+            return hasScript ? "\(start) · текст начнётся с начала" : "\(start) · запись без суфлёра"
+        case .preparing: return "Проверяем, что видео можно сохранить."
+        case .countdown: return "Приготовьтесь. Esc — отменить."
+        case .starting: return "Запись начнётся с первого кадра."
+        case .recording:
+            if hasScript && scriptFitsViewport { return "Весь текст виден — прокрутка не нужна." }
+            return hasScript ? "Пауза текста не останавливает видео." : "Нажмите «Стоп и сохранить», когда закончите."
+        case .finishing: return "Дождитесь сообщения о сохранении."
+        }
+    }
     var primaryTitle: String {
         switch phase {
         case .idle: return connecting ? "Подключение…" : (connected ? (lastFile == nil ? "Записать" : "Записать ещё") : "Включить камеру")
         case .preparing: return "Проверка папки…"
-        case .countdown: return "Отменить"
+        case .countdown: return "Отменить отсчёт"
         case .starting: return "Остановить"
         case .recording: return "Стоп и сохранить"
         case .finishing: return "Сохраняем…"
         }
     }
     var primaryDisabled: Bool { connecting || phase == .preparing || phase == .finishing || recoveringID != nil }
-    var canControlPrompter: Bool { hasScript && (phase == .idle || phase == .recording) }
+    var canControlPrompter: Bool { hasScript && sheet == nil && recoveringID == nil && (phase == .idle || phase == .recording) }
+    var canScrollPrompter: Bool { canControlPrompter && !scriptFitsViewport }
     var prompterTitle: String {
+        if scriptFitsViewport { return "Весь текст виден" }
         if playing { return "Пауза текста" }
         if textFinished { return "Текст сначала" }
-        return scrollOffset > 1 ? "Продолжить текст" : "Прокрутка"
+        if scrollOffset > 1 { return "Продолжить текст" }
+        return phase == .recording ? "Прокрутка текста" : "Репетиция без записи"
     }
     func present(_ value: AppSheet) {
         guard !phase.busy, recoveringID == nil else { return }
@@ -163,8 +250,8 @@ final class AppModel: ObservableObject {
         sheet = value
     }
     func performPrimaryAction() {
-        guard !primaryDisabled else { return }
-        if phase == .idle && !connected { connect() }
+        guard !primaryDisabled, sheet == nil, errorMessage == nil else { return }
+        if phase == .idle && !connected { setPreviewVisible(true); connect() }
         else { toggleRecording() }
     }
     func resetPrompter() { playing = false; scrollOffset = 0; textFinished = false }
@@ -211,11 +298,14 @@ final class AppModel: ObservableObject {
     }
     func connect() {
         guard !phase.busy, !connecting else { return }
+        intentionallyDisconnected = false
         connecting = true
-        Task {
+        connectionTask?.cancel()
+        connectionTask = Task {
             connectionStatus = AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined
                 ? "Разрешите доступ к камере в запросе macOS" : "Подключаем камеру…"
             let cameraAllowed = await authorizeMedia(.video)
+            guard !Task.isCancelled else { return }
             guard cameraAllowed else {
                 connecting = false
                 permissionHelp = true
@@ -225,7 +315,9 @@ final class AppModel: ObservableObject {
             if settings.recording.includeAudio {
                 connectionStatus = AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined
                     ? "Разрешите доступ к микрофону в запросе macOS" : "Подключаем камеру…"
-                if !(await authorizeMedia(.audio)) {
+                let audioAllowed = await authorizeMedia(.audio)
+                guard !Task.isCancelled else { return }
+                if !audioAllowed {
                     connecting = false
                     permissionHelp = true
                     errorMessage = "Разрешите доступ к микрофону в системных настройках. Для записи без звука выключите «Записывать звук»."
@@ -234,6 +326,8 @@ final class AppModel: ObservableObject {
             }
             connectionStatus = "Подключаем камеру…"
             refreshDevices()
+            // Authorization can take time. This request uses the current selections.
+            needsReconnect = false
             engine.connect(cameraID: settings.cameraID, microphoneID: settings.microphoneID, options: settings.recording)
         }
     }
@@ -251,8 +345,12 @@ final class AppModel: ObservableObject {
     }
     func disconnect() {
         guard !phase.busy else { return }
+        connectionTask?.cancel(); connectionTask = nil
+        intentionallyDisconnected = true
+        connecting = false
         needsReconnect = false
-        engine.disconnect(); connected = false; notice = "Камера выключена."
+        engine.disconnect(); connected = false; audioLevel = 0; sourceSize = .zero; outputSize = .zero
+        notice = "Камера выключена."
     }
     func toggleRecording() {
         switch phase {
@@ -269,45 +367,75 @@ final class AppModel: ObservableObject {
         phase = .preparing
         playing = false
         let target = folder
+        let options = settings.recording
+        let countdown = settings.countdown
+        let requestID = UUID()
+        preparationID = requestID
         countdownTask = Task {
-            do { try await Task.detached { try FileSpace.prepare(target) }.value }
-            catch { phase = .idle; errorMessage = error.localizedDescription; return }
-            guard !Task.isCancelled else { phase = .idle; return }
+            do { try await prepareFolder(target) }
+            catch {
+                guard !Task.isCancelled, preparationID == requestID else { return }
+                preparationID = nil; phase = .idle; errorMessage = error.localizedDescription
+                return
+            }
+            guard !Task.isCancelled, preparationID == requestID else { return }
             scrollOffset = 0; textFinished = false
             beginActivity()
-            for remaining in stride(from: settings.countdown, through: 1, by: -1) {
+            for remaining in stride(from: countdown, through: 1, by: -1) {
                 phase = .countdown(remaining)
-                do { try await Task.sleep(nanoseconds: 1_000_000_000) }
+                do { try await countdownDelay() }
                 catch { return }
+                guard !Task.isCancelled, preparationID == requestID else { return }
             }
-            guard !Task.isCancelled else { return }
-            seconds = 0; bytes = 0; lastFile = nil; droppedFrames = 0
+            guard !Task.isCancelled, preparationID == requestID else { return }
+            guard connected else {
+                cancelPreparation(); phase = .idle; endActivity()
+                errorMessage = "Камера отключена. Включите её перед новой записью."
+                return
+            }
+            preparationID = nil
+            seconds = 0; bytes = 0; droppedFrames = 0
             phase = .starting
-            engine.start(folder: target, options: settings.recording)
+            engine.start(folder: target, options: options)
         }
     }
     func cancelCountdown() {
-        countdownTask?.cancel(); countdownTask = nil; phase = .idle; endActivity(); notice = "Готово к записи"
+        switch phase {
+        case .preparing, .countdown: break
+        default: return
+        }
+        cancelPreparation()
+        phase = .idle; endActivity(); notice = connected ? "Готово к записи" : "Камера выключена"
+    }
+    private func cancelPreparation() {
+        preparationID = nil
+        countdownTask?.cancel(); countdownTask = nil
     }
     func togglePrompter() {
-        guard canControlPrompter else { return }
+        guard canScrollPrompter else { return }
         if textFinished { scrollOffset = 0; textFinished = false }
         playing.toggle()
+        if playing { setPrompterVisible(true) }
     }
     func rewindParagraph(forward: Bool = false) {
-        guard canControlPrompter else { return }
+        guard canScrollPrompter else { return }
         textFinished = false
         if forward { scrollOffset = paragraphOffsets.first(where: { $0 > scrollOffset + 8 }) ?? max(0, textHeight - settings.layout.fontSize * 1.4) }
         else { scrollOffset = paragraphOffsets.last(where: { $0 < scrollOffset - 8 }) ?? 0 }
     }
     func manualScroll(_ delta: Double) {
-        guard canControlPrompter else { return }
+        guard canScrollPrompter else { return }
         playing = false; textFinished = false
         scrollOffset = max(0, min(max(0, textHeight - settings.layout.fontSize * 1.4), scrollOffset + delta))
     }
-    func setMetrics(height: Double, paragraphs: [Double]) {
+    func setMetrics(height: Double, viewportHeight: Double, paragraphs: [Double]) {
         textHeight = height
         paragraphOffsets = paragraphs
+        scriptFitsViewport = hasScript && viewportHeight > 0 && height <= viewportHeight
+        if scriptFitsViewport {
+            resetPrompter()
+            return
+        }
         let maximum = max(0, height - settings.layout.fontSize * 1.4)
         scrollOffset = textFinished ? maximum : min(scrollOffset, maximum)
     }
@@ -337,6 +465,15 @@ final class AppModel: ObservableObject {
         }
         NSWorkspace.shared.activateFileViewerSelecting([lastFile])
     }
+    func openRecording() {
+        guard let lastFile else { return }
+        guard FileManager.default.fileExists(atPath: lastFile.path) else {
+            errorMessage = "Файл перемещён или удалён. Проверьте папку сохранения."; return
+        }
+        if !NSWorkspace.shared.open(lastFile) {
+            errorMessage = "Не удалось открыть видео. Найдите его в Finder и выберите видеоплеер."
+        }
+    }
     func importScript() {
         guard !phase.busy else { return }
         let panel = NSOpenPanel()
@@ -352,10 +489,22 @@ final class AppModel: ObservableObject {
         do { try settings.script.write(to: url, atomically: true, encoding: .utf8) }
         catch { errorMessage = error.localizedDescription }
     }
-    func scanRecovery() {
-        guard !phase.busy else { return }
-        recoveries = RecordingRecovery.find(in: folder)
-        freeBytes = FileSpace.available(at: folder)
+    func scanRecovery(isPeriodic: Bool = false) {
+        guard !phase.busy, !isPeriodic || folderScanTask == nil else { return }
+        let target = folder, scanID = UUID()
+        if lastRecoveryFolder != target { recoveries = []; freeBytes = 0; lastRecoveryFolder = target }
+        folderScanID = scanID
+        folderScanTask?.cancel()
+        scanningRecovery = true
+        folderScanTask = Task {
+            let result = await Task.detached(priority: .utility) {
+                (RecordingRecovery.find(in: target), FileSpace.available(at: target))
+            }.value
+            guard !Task.isCancelled, folderScanID == scanID else { return }
+            folderScanTask = nil; scanningRecovery = false
+            guard folder == target, !phase.busy else { return }
+            recoveries = result.0; freeBytes = result.1
+        }
     }
     func recover(_ item: RecoverableRecording) {
         guard !phase.busy, recoveringID == nil else { return }
@@ -364,24 +513,33 @@ final class AppModel: ObservableObject {
             do {
                 let result = try await RecordingRecovery.recover(item)
                 lastFile = result.url; fileName = result.url.lastPathComponent; bytes = result.bytes; seconds = result.duration
-                notice = "Запись восстановлена"; scanRecovery()
+                savedFileMessage = "Запись восстановлена"
+                savedFileWasInterrupted = false
+                savedFileDetails = "\(Self.timeString(result.duration)) · \(Self.sizeString(result.bytes))"
+                notice = connected ? "Камера готова к записи" : "Камера выключена"; scanRecovery()
             } catch { errorMessage = error.localizedDescription }
             recoveringID = nil
         }
     }
     func flushSettings() {
         persistence?.cancel()
-        settings.layouts[layoutKey] = settings.layout
-        if let data = try? JSONEncoder().encode(settings) { preferences.set(data, forKey: "settings.v1") }
+        persistSettings()
+    }
+    private func persistSettings() {
+        var saved = settings
+        saved.layouts[layoutKey] = saved.layout
+        guard let data = try? JSONEncoder().encode(saved) else { return }
+        if let previous = preferences.data(forKey: "settings.v1"),
+           (try? JSONDecoder().decode(AppSettings.self, from: previous)) != nil {
+            preferences.set(previous, forKey: "settings.backup")
+        }
+        preferences.set(data, forKey: "settings.v1")
     }
     private func scheduleSave() {
         persistence?.cancel()
         let task = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            var saved = self.settings
-            saved.layouts[self.layoutKey] = saved.layout
-            guard let data = try? JSONEncoder().encode(saved) else { return }
-            self.preferences.set(data, forKey: "settings.v1")
+            self.persistSettings()
         }
         persistence = task
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: task)
@@ -389,19 +547,34 @@ final class AppModel: ObservableObject {
     private func handle(_ event: CaptureEvent) {
         switch event {
         case .connected:
+            guard !intentionallyDisconnected else { engine.disconnect(); return }
+            let snapshot = engine.readSnapshot()
+            sourceSize = snapshot.sourceSize; outputSize = snapshot.outputSize
             connecting = false; connected = true; notice = "Можно записывать"
             if needsReconnect { needsReconnect = false; connect() }
-        case .started(let name): fileName = name; phase = .recording; playing = hasScript
-        case .finishing(let warning): phase = .finishing; playing = false; if let warning { notice = warning }
+        case .started(let name):
+            // Stop can already be queued while the first-frame notification is in flight.
+            guard phase != .finishing else { return }
+            fileName = name; phase = .recording; playing = hasScript && !scriptFitsViewport
+            if hasScript { setPrompterVisible(true) }
+        case .finishing(let warning):
+            cancelPreparation(); phase = .finishing; playing = false; if let warning { notice = warning }
         case .saved(let result, let warning):
+            cancelPreparation()
             phase = .idle; resetPrompter(); endActivity()
             lastFile = result.url; fileName = result.url.lastPathComponent; seconds = result.duration; bytes = result.bytes
-            notice = warning == nil ? "Сохранено и проверено" : "Файл сохранён · запись была прервана"
+            savedFileMessage = warning == nil ? "Видео сохранено" : "Сохранена часть записи"
+            savedFileWasInterrupted = warning != nil
+            savedFileDetails = "\(Self.timeString(result.duration)) · \(Self.sizeString(result.bytes))"
+            notice = connected ? "Камера готова к записи" : "Камера выключена"
             if let warning { errorMessage = warning }
             scanRecovery(); onSafeToQuit?(true)
         case .failed(let message):
+            cancelPreparation()
+            connectionTask?.cancel(); connectionTask = nil
             phase = .idle; playing = false; connecting = false; needsReconnect = false; endActivity()
-            connected = engine.readSnapshot().connected; errorMessage = message; notice = "Проверьте сообщение об ошибке"
+            connected = !intentionallyDisconnected && engine.readSnapshot().connected
+            errorMessage = message; notice = connected ? "Камера готова к записи" : "Камера выключена"
             scanRecovery()
             // Termination is cancelled by the delegate on failure; partial data remains.
             onSafeToQuit?(false)
@@ -410,7 +583,7 @@ final class AppModel: ObservableObject {
     private func tick() {
         let now = CFAbsoluteTimeGetCurrent(), delta = min(0.1, now - lastTick); lastTick = now
         let snapshot = engine.readSnapshot()
-        if connected != snapshot.connected { connected = snapshot.connected }
+        if !connecting && !intentionallyDisconnected && connected != snapshot.connected { connected = snapshot.connected }
         if snapshot.revision != revision {
             revision = snapshot.revision
             outputSize = snapshot.outputSize; sourceSize = snapshot.sourceSize
@@ -420,13 +593,18 @@ final class AppModel: ObservableObject {
             seconds = snapshot.seconds; bytes = snapshot.bytes
             droppedFrames = snapshot.droppedFrames; freeBytes = snapshot.freeBytes
         }
-        if playing, phase != .recording || seconds > 0.5 {
+        advancePrompter(by: delta)
+        if now - lastSizeCheck > 10, !phase.busy { lastSizeCheck = now; scanRecovery(isPeriodic: true) }
+    }
+    func advancePrompter(by delta: Double) {
+        guard playing else { return }
+        if scriptFitsViewport { resetPrompter(); return }
+        if phase != .recording || seconds > 0.5 {
             let words = max(1, wordCount)
             let maximum = max(0, textHeight - settings.layout.fontSize * 1.4)
             scrollOffset = min(maximum, scrollOffset + delta * settings.speed / 60 * textHeight / Double(words))
             if scrollOffset >= maximum { playing = false; textFinished = true }
         }
-        if now - lastSizeCheck > 10, !phase.busy { lastSizeCheck = now; freeBytes = FileSpace.available(at: folder) }
     }
     private func beginActivity() {
         if activity == nil { activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleDisplaySleepDisabled], reason: "Запись видео и чтение суфлёра") }
@@ -446,8 +624,10 @@ final class AppModel: ObservableObject {
             if !command && NSApp.keyWindow?.firstResponder is NSControl { return event }
             let plain = event.modifierFlags.intersection([.command, .control, .option]).isEmpty
             switch event.keyCode {
-            case 36 where command: self.performPrimaryAction()
-            case 49 where plain: self.togglePrompter()
+            case 36 where command:
+                if !event.isARepeat { self.performPrimaryAction() }
+            case 49 where plain:
+                if !event.isARepeat { self.togglePrompter() }
             case 123 where plain: self.settings.speed = max(40, self.settings.speed - 5)
             case 124 where plain: self.settings.speed = min(260, self.settings.speed + 5)
             case 126 where plain: self.rewindParagraph()

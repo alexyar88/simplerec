@@ -22,7 +22,7 @@ struct ScriptEditorSheet: View {
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(.quaternary))
                 .padding(.horizontal, 24)
             HStack {
-                Text(model.hasScript ? "\(model.wordCount) слов · около \(model.scriptDuration)" : "Можно оставить пустым и записывать без суфлёра")
+                Text(model.hasScript ? model.scriptSummary : "Можно оставить пустым и записывать без суфлёра")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("Открыть .txt…", action: model.importScript)
@@ -32,7 +32,7 @@ struct ScriptEditorSheet: View {
                 Spacer()
                 Text("⌘Z — отменить изменение").font(.caption).foregroundStyle(.tertiary)
             }.padding(.horizontal, 24).padding(.top, 10).padding(.bottom, 24)
-        }.frame(width: 650, height: 610).tint(.purple)
+        }.frame(width: 650, height: 610).tint(DeskStyle.accent)
             .onAppear { editing = true }
             .onExitCommand { model.sheet = nil }
             .modifier(RecordingErrorAlert(model: model, isSheet: true))
@@ -64,7 +64,7 @@ struct ReadingAppearanceView: View {
             Text("Перетаскивайте окна за содержимое. Меняйте размер за любой край или угол.")
                 .font(.caption).foregroundStyle(.secondary)
             Button("Собрать окна под камерой", action: model.arrangeWindows).frame(maxWidth: .infinity)
-        }.padding(20).frame(width: 320).preferredColorScheme(.dark).tint(.purple)
+        }.padding(20).frame(width: 320).preferredColorScheme(.dark).tint(DeskStyle.accent)
     }
 }
 
@@ -72,104 +72,126 @@ struct RecordingSettingsSheet: View {
     @ObservedObject var model: AppModel
     var body: some View {
         VStack(spacing: 0) {
-            SheetHeader(title: "Настройки записи", subtitle: "Камера, микрофон и место для готовых видео.") { model.sheet = nil }
-            Form {
-                Section("Камера и звук") {
-                    HStack(alignment: .center, spacing: 20) {
-                        CameraImage(model: model).frame(width: 174, height: 116)
-                            .background(.black, in: RoundedRectangle(cornerRadius: 10))
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                            .overlay(alignment: .bottomTrailing) {
-                                HStack(spacing: 6) {
-                                    Button(action: model.mirrorCamera) {
-                                        Image(systemName: "arrow.left.and.right.righttriangle.left.righttriangle.right")
-                                            .font(.system(size: 15, weight: .medium))
-                                            .foregroundStyle(.white).frame(width: 30, height: 30)
-                                            .background(model.settings.recording.mirrorOutput ? Color.purple : .black.opacity(0.7), in: Circle())
-                                    }.buttonStyle(.plain)
-                                        .help("Зеркальное отражение превью и записи")
-                                        .accessibilityLabel("Отразить видео зеркально")
-                                        .accessibilityValue(model.settings.recording.mirrorOutput ? "Включено" : "Выключено")
-                                        .accessibilityAddTraits(model.settings.recording.mirrorOutput ? .isSelected : [])
-                                    Button(action: model.rotateCamera) {
-                                        Image(systemName: "rotate.right").font(.system(size: 15, weight: .medium))
-                                            .foregroundStyle(.white).frame(width: 30, height: 30)
-                                            .background(.black.opacity(0.7), in: Circle())
-                                    }.buttonStyle(.plain)
-                                        .help("Повернуть камеру на 90° по часовой стрелке. Сейчас: \(model.settings.recording.rotation.rawValue)°")
-                                        .accessibilityLabel("Повернуть камеру на 90 градусов")
-                                        .accessibilityValue("\(model.settings.recording.rotation.rawValue)°")
-                                }.padding(7).disabled(model.phase.busy || model.settings.cameraID.isEmpty)
-                            }
-                        VStack(alignment: .leading, spacing: 12) {
-                            Text(model.connected ? "Проверьте, как вы смотритесь в кадре" : "Включите камеру, чтобы проверить кадр")
-                                .font(.callout).foregroundStyle(.secondary)
-                            Button(model.connected ? "Выключить камеру" : "Включить камеру") {
-                                model.connected ? model.disconnect() : model.connect()
-                            }.disabled(model.connecting)
-                            if model.connecting { ProgressView().controlSize(.small) }
-                            else if model.connected { AudioMeter(level: model.audioLevel, enabled: model.settings.recording.includeAudio) }
-                            Text("Видео сохраняется как в превью.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                    }.padding(.vertical, 5)
-                    Picker("Камера", selection: Binding(get: { model.settings.cameraID }, set: model.selectCamera)) {
-                        if model.cameras.isEmpty { Text("Нет подключённой камеры").tag("") }
-                        ForEach(model.cameras) { Text($0.name).tag($0.id) }
-                    }.disabled(model.connecting)
-                    Text("Поворот, отражение, формат и кадрирование запоминаются для каждой камеры.")
-                        .font(.caption).foregroundStyle(.secondary)
+            SheetHeader(title: "Настройки записи", subtitle: "Изменения сохраняются автоматически.") { model.sheet = nil }
+            TabView {
+                cameraSettings.tabItem { Label("Камера и звук", systemImage: "video") }
+                fileSettings.tabItem { Label("Файл и папка", systemImage: "folder") }
+            }.padding(.horizontal, 20).padding(.bottom, 20)
+        }.frame(width: 650, height: 640).tint(DeskStyle.accent)
+            .onExitCommand { model.sheet = nil }
+            .modifier(RecordingErrorAlert(model: model, isSheet: true))
+    }
+
+    private var cameraSettings: some View {
+        Form {
+            Section {
+                HStack(alignment: .center, spacing: 20) {
+                    CameraImage(model: model).frame(width: 210, height: 174)
+                        .background(.black, in: RoundedRectangle(cornerRadius: 10))
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(model.connected ? "Так будет выглядеть видео" : "Проверьте кадр перед записью")
+                            .font(.callout.weight(.medium))
+                        Button(model.connected ? "Выключить камеру" : "Включить камеру") {
+                            model.connected ? model.disconnect() : model.connect()
+                        }.disabled(model.connecting)
+                        if model.connecting { ProgressView().controlSize(.small) }
+                        else if model.connected { AudioMeter(level: model.audioLevel, enabled: model.settings.recording.includeAudio) }
+                        HStack(spacing: 8) {
+                            Button(action: model.rotateCamera) { Label("Повернуть", systemImage: "rotate.right") }
+                                .help("На 90° по часовой стрелке. Сейчас: \(model.settings.recording.rotation.rawValue)°")
+                                .accessibilityLabel("Повернуть камеру на 90 градусов")
+                            Text("\(model.settings.recording.rotation.rawValue)°").font(.caption).foregroundStyle(.secondary)
+                        }.disabled(model.settings.cameraID.isEmpty || model.connecting)
+                        Toggle(isOn: Binding(get: { model.settings.recording.mirrorOutput }, set: { _ in model.mirrorCamera() })) {
+                            Label("Зеркально", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right")
+                        }.toggleStyle(.button)
+                            .help("Отражает и превью, и готовое видео")
+                            .disabled(model.settings.cameraID.isEmpty || model.connecting)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.padding(.vertical, 4)
+                Picker("Камера", selection: Binding(get: { model.settings.cameraID }, set: model.selectCamera)) {
+                    if model.cameras.isEmpty { Text("Нет подключённой камеры").tag("") }
+                    ForEach(model.cameras) { Text($0.name).tag($0.id) }
+                }.disabled(model.connecting)
+                Toggle("Записывать звук", isOn: $model.settings.recording.includeAudio).disabled(model.connecting)
+                if model.settings.recording.includeAudio {
                     Picker("Микрофон", selection: $model.settings.microphoneID) {
                         if model.microphones.isEmpty { Text("Микрофон не найден").tag("") }
                         ForEach(model.microphones) { Text($0.name).tag($0.id) }
-                    }.disabled(!model.settings.recording.includeAudio || model.connecting)
-                    Toggle("Записывать звук", isOn: $model.settings.recording.includeAudio).disabled(model.connecting)
-                    if !model.settings.recording.includeAudio {
-                        Label("Видео будет без звука", systemImage: "mic.slash").foregroundStyle(.orange).font(.callout)
-                    }
-                    Button("Обновить устройства", action: model.refreshDevices).font(.caption).disabled(model.connecting)
+                    }.disabled(model.connecting)
+                } else {
+                    Label("Видео будет без звука", systemImage: "mic.slash").foregroundStyle(.orange).font(.callout)
                 }
-                Section("Готовый файл") {
-                    HStack {
-                        Label(model.folder.lastPathComponent, systemImage: "folder")
-                        Spacer()
-                        Button("Изменить папку…", action: model.chooseFolder)
-                    }
-                    Text(model.settings.folderPath).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                    Picker("Размер файла", selection: $model.settings.recording.quality) {
-                        ForEach(VideoQuality.allCases) { Text($0.title).tag($0) }
-                    }
-                    Text("Около \(model.estimatedSize) за 30 минут. Сохраняется автоматически в MP4.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    if model.freeBytes > 0 {
-                        Text("На диске свободно \(AppModel.sizeString(model.freeBytes))").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                Section {
-                    Picker("Отсчёт перед записью", selection: $model.settings.countdown) {
-                        Text("Без отсчёта").tag(0); Text("3 секунды").tag(3)
-                        Text("5 секунд").tag(5); Text("10 секунд").tag(10)
-                    }
-                    DisclosureGroup("Кадрирование") {
-                        VStack(spacing: 16) {
-                            ValueSlider(title: "Сдвиг влево / вправо", value: $model.settings.recording.cropX, range: 0...1, valueText: "")
-                            ValueSlider(title: "Сдвиг вниз / вверх", value: $model.settings.recording.cropY, range: 0...1, valueText: "")
-                            ValueSlider(title: "Приближение", value: $model.settings.recording.zoom, range: 1...2,
-                                        valueText: String(format: "%.1f×", model.settings.recording.zoom))
-                            HStack {
-                                Button("Сбросить кадр") { model.settings.recording.cropX = 0.5; model.settings.recording.cropY = 0.5; model.settings.recording.zoom = 1 }
-                                Spacer()
-                                if model.outputSize.width > 0 {
-                                    Text("\(Int(model.outputSize.width)) × \(Int(model.outputSize.height))").font(.caption).foregroundStyle(.secondary)
-                                }
+            }
+            Section {
+                DisclosureGroup("Кадрирование и приближение") {
+                    VStack(spacing: 14) {
+                        ValueSlider(title: "Сдвиг влево / вправо", value: $model.settings.recording.cropX, range: 0...1, valueText: "")
+                        ValueSlider(title: "Сдвиг вниз / вверх", value: $model.settings.recording.cropY, range: 0...1, valueText: "")
+                        ValueSlider(title: "Приближение", value: $model.settings.recording.zoom, range: 1...2,
+                                    valueText: String(format: "%.1f×", model.settings.recording.zoom))
+                        HStack {
+                            Button("Сбросить кадр") { model.settings.recording.cropX = 0.5; model.settings.recording.cropY = 0.5; model.settings.recording.zoom = 1 }
+                            Spacer()
+                            if let size = model.recordingResolution {
+                                Text("\(Int(size.width)) × \(Int(size.height))").font(.caption).foregroundStyle(.secondary)
                             }
-                        }.padding(.vertical, 10)
-                    }
+                        }
+                        Text("Поворот, отражение и кадрирование запоминаются для каждой камеры.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }.padding(.vertical, 10)
                 }
-            }.formStyle(.grouped)
-        }.frame(width: 650, height: 640).tint(.purple)
-            .onExitCommand { model.sheet = nil }
-            .modifier(RecordingErrorAlert(model: model, isSheet: true))
+                Button("Обновить список устройств", action: model.refreshDevices).font(.caption).disabled(model.connecting)
+            }
+        }.formStyle(.grouped)
+    }
+
+    private var fileSettings: some View {
+        Form {
+            Section("Куда сохранять видео") {
+                HStack {
+                    Label(model.folder.lastPathComponent, systemImage: "folder")
+                    Spacer()
+                    Button("Изменить…", action: model.chooseFolder)
+                    Button("Открыть", action: model.revealFolder)
+                }
+                Text(model.settings.folderPath).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                Text("После остановки здесь появится готовый MP4. Каждая запись — отдельный файл.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            Section("Разрешение и сжатие") {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Разрешение файла")
+                        Spacer()
+                        Text(model.recordingResolutionLabel).foregroundStyle(.secondary)
+                    }
+                    Text(model.recordingResolution == nil
+                         ? "Включите камеру, чтобы увидеть точное разрешение."
+                         : "Определяется камерой, поворотом, форматом кадра и приближением.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Picker("Сжатие видео", selection: $model.settings.recording.quality) {
+                    ForEach(VideoQuality.allCases) { Text("\($0.title) · \($0.bitRate / 1_000_000) Мбит/с").tag($0) }
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Выше битрейт — меньше потерь деталей и больше файл. Режим сжатия не меняет разрешение.")
+                    Text("Около \(model.estimatedSize) за 30 минут. Битрейт целевой; размер файла примерный.")
+                }.font(.caption).foregroundStyle(.secondary)
+                if model.freeBytes > 0 {
+                    Text("На диске свободно \(AppModel.sizeString(model.freeBytes))").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Section("Начало записи") {
+                Picker("Отсчёт", selection: $model.settings.countdown) {
+                    Text("Без отсчёта").tag(0); Text("3 секунды").tag(3)
+                    Text("5 секунд").tag(5); Text("10 секунд").tag(10)
+                }
+                Text("После отсчёта начнётся запись. Текст прокручивается, только если не помещается целиком.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }.formStyle(.grouped)
     }
 }
 
@@ -196,7 +218,7 @@ struct ShortcutsSheet: View {
                 Divider()
                 Text("Пауза текста не останавливает запись видео.").font(.callout).foregroundStyle(.secondary)
             }.padding(.horizontal, 24).padding(.bottom, 26)
-        }.frame(width: 590).tint(.purple).onExitCommand { model.sheet = nil }
+        }.frame(width: 590).tint(DeskStyle.accent).onExitCommand { model.sheet = nil }
     }
 }
 
@@ -210,8 +232,13 @@ struct RecoveryView: View {
                     Text("Если запись прервалась, можно сохранить готовые фрагменты. Последние секунды могут отсутствовать.")
                         .font(.callout).foregroundStyle(.secondary)
                     if model.recoveries.isEmpty {
-                        Label("Незавершённых записей в этой папке нет", systemImage: "checkmark.circle")
-                            .padding(.vertical, 28)
+                        if model.scanningRecovery {
+                            HStack(spacing: 10) { ProgressView().controlSize(.small); Text("Проверяем папку…") }
+                                .padding(.vertical, 28)
+                        } else {
+                            Label("Незавершённых записей в этой папке нет", systemImage: "checkmark.circle")
+                                .padding(.vertical, 28)
+                        }
                     }
                     ForEach(model.recoveries) { item in
                         HStack {
@@ -231,7 +258,7 @@ struct RecoveryView: View {
                 }.padding(.horizontal, 24).padding(.bottom, 24)
             }
         }.frame(width: 620, height: min(520, CGFloat(260 + model.recoveries.count * 86)))
-            .tint(.purple).interactiveDismissDisabled(model.recoveringID != nil)
+            .tint(DeskStyle.accent).interactiveDismissDisabled(model.recoveringID != nil)
             .onExitCommand { if model.recoveringID == nil { model.sheet = nil } }
             .modifier(RecordingErrorAlert(model: model, isSheet: true))
     }

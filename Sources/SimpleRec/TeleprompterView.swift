@@ -6,8 +6,8 @@ struct TeleprompterView: NSViewRepresentable {
     func makeNSView(context: Context) -> PromptTextView {
         let view = PromptTextView()
         view.onScroll = { [weak model] in model?.manualScroll($0) }
-        view.onMetrics = { [weak model] height, offsets in
-            DispatchQueue.main.async { model?.setMetrics(height: height, paragraphs: offsets) }
+        view.onMetrics = { [weak model] height, viewportHeight, offsets in
+            DispatchQueue.main.async { model?.setMetrics(height: height, viewportHeight: viewportHeight, paragraphs: offsets) }
         }
         return view
     }
@@ -22,10 +22,10 @@ final class PromptTextView: NSView {
     private let container = NSTextContainer()
     private var currentText = ""
     private var currentSize = 0.0
-    private var lastWidth = 0.0
+    private var lastSize = CGSize.zero
     private var scrollOffset = 0.0
     var onScroll: ((Double) -> Void)?
-    var onMetrics: ((Double, [Double]) -> Void)?
+    var onMetrics: ((Double, Double, [Double]) -> Void)?
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { false }
     override init(frame: NSRect) {
@@ -69,10 +69,10 @@ final class PromptTextView: NSView {
     }
     override func layout() {
         super.layout()
-        if abs(lastWidth - bounds.width) > 0.5 { refreshLayout() }
+        if abs(lastSize.width - bounds.width) > 0.5 || abs(lastSize.height - bounds.height) > 0.5 { refreshLayout() }
     }
     private func refreshLayout() {
-        lastWidth = bounds.width
+        lastSize = bounds.size
         container.containerSize = NSSize(width: max(40, bounds.width), height: .greatestFiniteMagnitude)
         layoutManager.ensureLayout(for: container)
         let height = layoutManager.usedRect(for: container).height
@@ -87,7 +87,7 @@ final class PromptTextView: NSView {
             }
             location = NSMaxRange(range)
         }
-        onMetrics?(height, offsets.isEmpty ? [0] : offsets)
+        onMetrics?(height, bounds.height, offsets.isEmpty ? [0] : offsets)
         needsDisplay = true
     }
     override func draw(_ dirtyRect: NSRect) {

@@ -6,7 +6,8 @@ public struct RecoverableRecording: Identifiable, Sendable {
     public let folder: URL
     public var id: UUID { manifest.id }
     public var source: URL { folder.appendingPathComponent(manifest.partialName) }
-    public var bytes: Int64 { FileSpace.bytes(at: source) }
+    /// Captured by the folder scan; rendering a recovery list never performs disk I/O.
+    public let bytes: Int64
 }
 
 public enum RecordingRecovery {
@@ -17,7 +18,8 @@ public enum RecordingRecovery {
                   safeName(manifest.partialName), safeName(manifest.finalName),
                   journal.lastPathComponent == manifest.journalURL(in: folder).lastPathComponent,
                   FileManager.default.fileExists(atPath: folder.appendingPathComponent(manifest.partialName).path) else { return nil }
-            return RecoverableRecording(manifest: manifest, folder: folder)
+            return RecoverableRecording(manifest: manifest, folder: folder,
+                                        bytes: FileSpace.bytes(at: folder.appendingPathComponent(manifest.partialName)))
         }.sorted { $0.manifest.created > $1.manifest.created }
     }
     private static func safeName(_ name: String) -> Bool {

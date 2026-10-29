@@ -122,7 +122,10 @@ final class CaptureEngine: NSObject, CaptureDriving, AVCaptureVideoDataOutputSam
             guard let self, self.recorder == nil, self.pending == nil, !self.finishing else { return }
             self.options = options
             self.session.stopRunning()
-            self.update { $0.connected = false; $0.revision += 1; $0.audioLevel = 0 }
+            self.update {
+                $0.connected = false; $0.revision += 1; $0.audioLevel = 0
+                $0.sourceSize = .zero; $0.outputSize = .zero
+            }
             do {
                 guard let camera = AVCaptureDevice(uniqueID: cameraID) ?? AVCaptureDevice.default(for: .video) else {
                     throw RecordingError.message("Камера не найдена. Подключите камеру и обновите устройства.")

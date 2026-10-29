@@ -12,7 +12,7 @@ struct SimpleRecApp: App {
                     delegate.model = model
                 }
         }
-        .defaultSize(width: 420, height: 450)
+        .defaultSize(width: 420, height: 540)
         .windowResizability(.contentSize)
         .commands {
             CommandGroup(replacing: .appSettings) {
@@ -31,7 +31,7 @@ struct SimpleRecApp: App {
                 Button(model.primaryTitle, action: model.performPrimaryAction)
                     .disabled(model.primaryDisabled || model.sheet != nil)
                 Button(model.prompterTitle, action: model.togglePrompter)
-                    .disabled(!model.canControlPrompter || model.sheet != nil)
+                    .disabled(!model.canScrollPrompter || model.sheet != nil)
                 Button("Вернуть текст в начало", action: model.resetPrompter)
                     .disabled(!model.canControlPrompter || model.sheet != nil)
                 Divider()
@@ -85,6 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             NSApp.reply(toApplicationShouldTerminate: saved)
         }
         let bounds = window.screen?.visibleFrame ?? NSScreen.main!.visibleFrame
+        model.controlsAvailableHeight = bounds.height
         let saved = model.workspace.controlsFrame?.rect
         let origin = saved?.origin ?? CGPoint(x: bounds.maxX - window.frame.width - 24, y: bounds.minY + 24)
         let controlFrame = WindowPlacement.fitted(CGRect(origin: origin, size: window.frame.size), screens: NSScreen.screens.map(\.visibleFrame), minimum: window.frame.size)
@@ -102,6 +103,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         mainWindow?.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1)
         mainWindow?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+    func resizeControls(contentHeight: CGFloat) {
+        guard let window = mainWindow else { return }
+        let size = window.frameRect(forContentRect: CGRect(x: 0, y: 0, width: 420, height: contentHeight)).size
+        guard abs(window.frame.height - size.height) > 0.5 else { return }
+        let rect = CGRect(x: window.frame.minX, y: window.frame.maxY - size.height, width: size.width, height: size.height)
+        window.setFrame(WindowPlacement.fitted(rect, screens: screenFrames, minimum: size), display: true)
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         showControls(); syncWindows(); return true
@@ -214,6 +222,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func fitWindowsToScreens() {
         restorePanels()
         if let window = mainWindow {
+            model?.controlsAvailableHeight = (window.screen ?? NSScreen.main)?.visibleFrame.height ?? 800
             window.setFrameOrigin(WindowPlacement.fitted(window.frame, screens: screenFrames, minimum: window.frame.size).origin)
         }
         savePanel(.preview); savePanel(.prompter)
@@ -221,6 +230,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowDidMove(_ notification: Notification) {
         guard let window = notification.object as? NSWindow, window === mainWindow else { return }
         model?.workspace.controlsFrame = SavedWindowFrame(window.frame)
+    }
+    func windowDidChangeScreen(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === mainWindow else { return }
+        model?.controlsAvailableHeight = (window.screen ?? NSScreen.main)?.visibleFrame.height ?? 800
+    }
+    func windowDidResize(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === mainWindow else { return }
+        // SwiftUI grows the content when a result card appears. Keep the title and
+        // recording action reachable even if the desk was placed near a screen edge.
+        let fitted = WindowPlacement.fitted(window.frame, screens: screenFrames, minimum: window.frame.size)
+        if fitted.origin != window.frame.origin { window.setFrameOrigin(fitted.origin) }
     }
     func windowDidBecomeKey(_ notification: Notification) {
         guard let window = notification.object as? NSWindow, window === mainWindow else { return }

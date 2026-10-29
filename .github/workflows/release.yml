@@ -1,0 +1,48 @@
+name: Build and release macOS app
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the triggering commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Show build environment
+        run: |
+          xcodebuild -version
+          swift --version
+          sw_vers
+
+      - name: Test app, MP4 recording, and crash recovery
+        run: ./scripts/verify-recording.sh
+
+      - name: Verify video rotation and mirroring
+        run: ./scripts/verify-rotation.sh
+
+      - name: Build and verify downloadable universal app
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          source_build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' Resources/Info.plist)
+          export APP_BUILD_NUMBER="$source_build.$RUN_NUMBER"
+          ./scripts/package-release.sh
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/publish-release.sh

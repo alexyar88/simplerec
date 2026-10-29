@@ -58,14 +58,17 @@ public struct RecordingOptions: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         self.init()
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        aspect = try values.decodeIfPresent(VideoAspect.self, forKey: .aspect) ?? aspect
-        quality = try values.decodeIfPresent(VideoQuality.self, forKey: .quality) ?? quality
-        rotation = try values.decodeIfPresent(CameraRotation.self, forKey: .rotation) ?? .none
-        cropX = try values.decodeIfPresent(Double.self, forKey: .cropX) ?? cropX
-        cropY = try values.decodeIfPresent(Double.self, forKey: .cropY) ?? cropY
-        zoom = try values.decodeIfPresent(Double.self, forKey: .zoom) ?? zoom
-        mirrorOutput = try values.decodeIfPresent(Bool.self, forKey: .mirrorOutput) ?? mirrorOutput
-        includeAudio = try values.decodeIfPresent(Bool.self, forKey: .includeAudio) ?? includeAudio
+        aspect = (try? values.decodeIfPresent(VideoAspect.self, forKey: .aspect)) ?? aspect
+        quality = (try? values.decodeIfPresent(VideoQuality.self, forKey: .quality)) ?? quality
+        rotation = (try? values.decodeIfPresent(CameraRotation.self, forKey: .rotation)) ?? .none
+        cropX = (try? values.decodeIfPresent(Double.self, forKey: .cropX)) ?? cropX
+        cropY = (try? values.decodeIfPresent(Double.self, forKey: .cropY)) ?? cropY
+        zoom = (try? values.decodeIfPresent(Double.self, forKey: .zoom)) ?? zoom
+        mirrorOutput = (try? values.decodeIfPresent(Bool.self, forKey: .mirrorOutput)) ?? mirrorOutput
+        includeAudio = (try? values.decodeIfPresent(Bool.self, forKey: .includeAudio)) ?? includeAudio
+        cropX = cropX.isFinite ? min(1, max(0, cropX)) : 0.5
+        cropY = cropY.isFinite ? min(1, max(0, cropY)) : 0.5
+        zoom = zoom.isFinite ? min(2, max(1, zoom)) : 1
     }
 }
 

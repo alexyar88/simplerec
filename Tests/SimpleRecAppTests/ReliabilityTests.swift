@@ -1,0 +1,176 @@
+import XCTest
+import AVFoundation
+@testable import SimpleRec
+@testable import SimpleRecCore
+
+/// Explicit suspension points reproduce races without timing-dependent sleeps.
+@MainActor private final class Suspension {
+    var continuation: CheckedContinuation<Void, Never>?
+    var onWait: (() -> Void)?
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            self.continuation = continuation
+            onWait?()
+        }
+    }
+    func resume() { continuation?.resume(); continuation = nil }
+}
+
+final class ReliabilityTests: XCTestCase {
+    @MainActor func testCameraFailureDuringCountdownCancelsDeferredStart() async {
+        let capture = FakeCapture(), delay = Suspension()
+        let waiting = expectation(description: "Countdown suspended")
+        delay.onWait = { waiting.fulfill() }
+        let model = AppModel(engine: capture, preferences: MemoryPreferences(), runUpdates: false,
+                             prepareFolder: { _ in }, countdownDelay: { await delay.wait() })
+        capture.emit(.connected)
+        model.performPrimaryAction()
+        await fulfillment(of: [waiting], timeout: 2)
+        capture.snapshot.connected = false
+        capture.emit(.failed("Камера отключена"))
+        delay.resume()
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(model.phase, .idle)
+        XCTAssertFalse(model.playing)
+        XCTAssertEqual(capture.starts, 0, "An interrupted countdown must never start a writer later")
+    }
+
+    @MainActor func testCancelledFolderPreparationCannotResetNextAttempt() async {
+        let capture = FakeCapture(), first = Suspension(), second = Suspension()
+        let waitingFirst = expectation(description: "First disk check")
+        let waitingSecond = expectation(description: "Second disk check")
+        first.onWait = { waitingFirst.fulfill() }; second.onWait = { waitingSecond.fulfill() }
+        var attempts = 0
+        let model = AppModel(engine: capture, preferences: MemoryPreferences(), runUpdates: false,
+                             prepareFolder: { _ in
+                                 attempts += 1
+                                 if attempts == 1 { await first.wait() } else { await second.wait() }
+                             })
+        model.settings.countdown = 0
+        capture.emit(.connected)
+        model.performPrimaryAction()
+        await fulfillment(of: [waitingFirst], timeout: 2)
+        model.cancelCountdown()
+        model.performPrimaryAction()
+        await fulfillment(of: [waitingSecond], timeout: 2)
+        first.resume()
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(model.phase, .preparing, "Old completion must not unlock the new attempt")
+        XCTAssertEqual(capture.starts, 0)
+        let started = expectation(description: "Second attempt starts once")
+        capture.onStart = { started.fulfill() }
+        second.resume()
+        await fulfillment(of: [started], timeout: 2)
+        XCTAssertEqual(capture.starts, 1)
+        XCTAssertEqual(model.phase, .starting)
+        capture.emit(.failed("End of test"))
+    }
+
+    @MainActor func testDisconnectCancelsPendingPermissionAndIgnoresLateConnection() async {
+        let capture = FakeCapture(), authorization = Suspension()
+        let waiting = expectation(description: "Permission request")
+        authorization.onWait = { waiting.fulfill() }
+        let model = AppModel(engine: capture, preferences: MemoryPreferences(), runUpdates: false,
+                             authorizeMedia: { _ in await authorization.wait(); return true })
+        model.connect()
+        await fulfillment(of: [waiting], timeout: 2)
+        model.disconnect()
+        authorization.resume()
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertFalse(model.connecting)
+        XCTAssertFalse(model.connected)
+        XCTAssertTrue(capture.connections.isEmpty)
+        capture.emit(.connected)
+        XCTAssertFalse(model.connected)
+        XCTAssertFalse(capture.snapshot.connected)
+    }
+
+    @MainActor func testLateFirstFrameDoesNotUndoStop() async {
+        let capture = FakeCapture()
+        let model = AppModel(engine: capture, preferences: MemoryPreferences(), runUpdates: false)
+        model.settings.script = "Текст"
+        model.phase = .starting
+        model.performPrimaryAction()
+        XCTAssertEqual(model.phase, .finishing)
+        capture.emit(.started("late.mp4"))
+        XCTAssertEqual(model.phase, .finishing)
+        XCTAssertFalse(model.playing)
+        XCTAssertEqual(capture.stops, 1)
+        model.cancelCountdown()
+        XCTAssertEqual(model.phase, .finishing)
+    }
+
+    @MainActor func testAudioChangesReconnectWithoutDependingOnAView() async {
+        let capture = FakeCapture()
+        let model = AppModel(engine: capture, preferences: MemoryPreferences(), runUpdates: false, authorizeMedia: { _ in true })
+        capture.emit(.connected)
+        model.settings.recording.includeAudio = false
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(capture.connections.count, 1)
+        XCTAssertEqual(capture.connectionOptions.last?.includeAudio, false)
+    }
+
+    func testMalformedPreferencesKeepScriptAndValidIndependentValues() throws {
+        let data = Data(#"{"script":"Важный сценарий","speed":-40,"countdown":-5,"recording":{"aspect":"landscape","quality":999,"rotation":90,"zoom":100,"includeAudio":false},"layout":{"fontSize":300},"workspace":{"showPreview":false,"previewOpacity":-2}}"#.utf8)
+        let settings = try JSONDecoder().decode(AppSettings.self, from: data)
+        XCTAssertEqual(settings.script, "Важный сценарий")
+        XCTAssertEqual(settings.speed, 40)
+        XCTAssertEqual(settings.countdown, 3)
+        XCTAssertEqual(settings.recording.aspect, .landscape)
+        XCTAssertEqual(settings.recording.quality, .compact)
+        XCTAssertEqual(settings.recording.rotation, .clockwise90)
+        XCTAssertEqual(settings.recording.zoom, 2)
+        XCTAssertFalse(settings.recording.includeAudio)
+        XCTAssertEqual(settings.layout.fontSize, 64)
+        XCTAssertEqual(settings.workspace?.showPreview, false)
+        XCTAssertEqual(settings.workspace?.previewOpacity, 0.15)
+        let roundTrip = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(settings))
+        XCTAssertEqual(roundTrip.script, settings.script)
+        XCTAssertEqual(roundTrip.recording, settings.recording)
+    }
+
+    @MainActor func testBrokenSettingsRestoreBackupAndKeepUnreadableOriginal() throws {
+        let preferences = MemoryPreferences()
+        let model = AppModel(engine: FakeCapture(), preferences: preferences, runUpdates: false)
+        model.settings.script = "Сохранённый сценарий"
+        model.flushSettings()
+        model.settings.speed = 150
+        model.flushSettings()
+        let broken = Data("{broken".utf8)
+        preferences.set(broken, forKey: "settings.v1")
+        let restored = AppModel(engine: FakeCapture(), preferences: preferences, runUpdates: false)
+        XCTAssertEqual(restored.settings.script, "Сохранённый сценарий")
+        XCTAssertEqual(preferences.data(forKey: "settings.unreadable"), broken)
+        XCTAssertNotNil(restored.errorMessage)
+    }
+
+    @MainActor func testSavedFileDetailsDoNotChangeWithNextRecordingMetrics() async {
+        let capture = FakeCapture()
+        let model = AppModel(engine: capture, preferences: MemoryPreferences(), runUpdates: false)
+        capture.emit(.saved(RecordingResult(url: URL(fileURLWithPath: "/tmp/result.mp4"), duration: 75, bytes: 12_000_000, size: .zero), warning: nil))
+        let details = model.savedFileDetails
+        XCTAssertTrue(details.hasPrefix("01:15"))
+        model.seconds = 0; model.bytes = 0
+        capture.emit(.failed("Next attempt failed"))
+        XCTAssertEqual(model.savedFileDetails, details)
+    }
+
+    @MainActor func testStartingRecordingRevealsHiddenScriptAndProgressStaysBounded() async {
+        let capture = FakeCapture()
+        let model = AppModel(engine: capture, preferences: MemoryPreferences(), runUpdates: false)
+        model.settings.script = "Сценарий для съёмки"
+        model.setMetrics(height: 800, viewportHeight: 200, paragraphs: [0, 400])
+        model.setPrompterVisible(false)
+        capture.emit(.started("test.mp4"))
+        XCTAssertTrue(model.workspace.showPrompter)
+        model.scrollOffset = 400
+        XCTAssertGreaterThan(model.scriptProgress, 0)
+        XCTAssertLessThan(model.scriptProgress, 1)
+        model.scrollOffset = 9999
+        XCTAssertEqual(model.scriptProgress, 1)
+        model.textFinished = true
+        XCTAssertEqual(model.scriptPositionLabel, "Текст прочитан")
+        model.resetPrompter()
+        XCTAssertEqual(model.scriptProgress, 0)
+    }
+}
