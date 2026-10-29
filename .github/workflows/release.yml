@@ -34,7 +34,12 @@ jobs:
       - name: Verify video rotation and mirroring
         run: ./scripts/verify-rotation.sh
 
-      - name: Build and verify downloadable universal app
+      - name: Set up Python for DMG packaging
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+
+      - name: Build and verify universal DMG and ZIP
         env:
           RUN_NUMBER: ${{ github.run_number }}
         run: |

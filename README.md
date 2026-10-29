@@ -6,11 +6,11 @@
 
 **[Скачать последнюю версию](https://github.com/alexyar88/simplerec/releases/latest)** · [Все релизы](https://github.com/alexyar88/simplerec/releases) · [Статус сборок](https://github.com/alexyar88/simplerec/actions/workflows/release.yml)
 
-На странице релиза выберите **`SimpleRec-macOS-universal.zip`** в разделе Assets. Распакуйте архив, перенесите `SimpleRec.app` в «Программы» и откройте. Один файл подходит для **Apple Silicon и Intel, macOS 14+**. Xcode для запуска не нужен. Для доступа к релизам закрытого репозитория нужно войти в GitHub с подходящими правами.
+На странице релиза выберите **`SimpleRec-macOS-universal.dmg`** в разделе Assets. Откройте образ и перетащите значок SimpleRec на **Applications / «Программы»** в его окне. Дождитесь копирования, извлеките образ и откройте SimpleRec из «Программ». Один DMG подходит для **Apple Silicon и Intel, macOS 14+**: macOS сама выбирает нужную архитектуру. ZIP доступен как альтернатива. Xcode для запуска не нужен. Для доступа к релизам закрытого репозитория нужно войти в GitHub с подходящими правами.
 
 Приложение пока имеет ad-hoc подпись, без Developer ID и нотариализации Apple. Если macOS заблокирует первый запуск, после попытки открытия разрешите SimpleRec в **«Системные настройки → Конфиденциальность и безопасность → Всё равно открыть»**. [Инструкция Apple](https://support.apple.com/102445). Камера и микрофон запрашиваются отдельно при включении превью.
 
-Каждый push в `main` запускает тесты и сборку, затем публикует отдельный GitHub Release с ZIP и SHA-256. При ошибке тестов или сборки релиз не публикуется. [Как устроен выпуск](docs/RELEASING.md).
+Каждый push в `main` запускает тесты и сборку, затем публикует отдельный GitHub Release с DMG, ZIP и SHA-256. При ошибке тестов или сборки релиз не публикуется. [Как устроен выпуск](docs/RELEASING.md).
 
 ## Быстрый старт
 
@@ -106,7 +106,7 @@ AVAssetWriter пишет сжатые фрагменты непосредств�
 open build/SimpleRec.app
 ```
 
-`Package.swift` можно открыть в Xcode. Для обычного запуска используйте собранный `.app`: в нём находятся описания доступа к камере и микрофону. Сборка по умолчанию предназначена для архитектуры текущего Mac. `./scripts/package-release.sh` собирает универсальное приложение для Apple Silicon и Intel в `build/universal/SimpleRec.app`, затем проверяет и упаковывает его в `build/release/SimpleRec-macOS-universal.zip`. Обе сборки используют ad-hoc подпись; Developer ID и нотариализация пока не настроены.
+`Package.swift` можно открыть в Xcode. Для обычного запуска используйте собранный `.app`: в нём находятся описания доступа к камере и микрофону. Сборка по умолчанию предназначена для архитектуры текущего Mac. `./scripts/package-release.sh` собирает универсальное приложение для Apple Silicon и Intel в `build/universal/SimpleRec.app`, затем проверяет и упаковывает его в DMG и ZIP в `build/release/`. Для упаковки DMG нужен Python 3.10+; инструмент `dmgbuild` устанавливается в изолированную папку `build/dmg-tools`. Интерпретатор можно указать через `DMG_PYTHON=/path/to/python3`. Обе сборки используют ad-hoc подпись; Developer ID и нотариализация пока не настроены.
 
 Структура: `Sources/SimpleRec` — SwiftUI/AppKit и AVFoundation-захват; `Sources/SimpleRecCore` — кадрирование, кодирование, проверка и восстановление MP4; `Tests` — геометрия и генератор реального медиапотока.
 

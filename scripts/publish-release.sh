@@ -20,23 +20,23 @@ from pathlib import Path
 repo = os.environ['GITHUB_REPOSITORY']
 sha = os.environ['GITHUB_SHA']
 tag = os.environ['RELEASE_TAG']
-download = f'https://github.com/{repo}/releases/download/{tag}/SimpleRec-macOS-universal.zip'
+download = f'https://github.com/{repo}/releases/download/{tag}/SimpleRec-macOS-universal.dmg'
 Path('build/release-notes.md').write_text(f'''## Скачать SimpleRec
 
-**[Скачать приложение для macOS]({download})** · macOS 14 и новее · Apple Silicon и Intel.
+**[Скачать DMG для macOS]({download})** · macOS 14 и новее · один образ для Apple Silicon и Intel.
 
 ### Установка
 
-1. Скачайте `SimpleRec-macOS-universal.zip` из Assets ниже и распакуйте его.
-2. Перенесите `SimpleRec.app` в «Программы» и откройте.
+1. Скачайте и откройте `SimpleRec-macOS-universal.dmg` из Assets ниже.
+2. Перетащите значок SimpleRec на «Applications / Программы» в окне образа. После копирования извлеките образ и откройте SimpleRec из «Программ».
 3. Если macOS заблокирует первый запуск: после попытки открытия перейдите в «Системные настройки → Конфиденциальность и безопасность» и нажмите «Всё равно открыть» для SimpleRec. Приложение имеет ad-hoc подпись, без Developer ID и нотариализации Apple. [Инструкция Apple](https://support.apple.com/102445).
 4. При включении камеры разрешите доступ к камере и микрофону. Видео сохраняются локально.
 
-Xcode и сборка исходников для установки не нужны. `Source code` в Assets — исходники, готовое приложение находится в ZIP по ссылке выше. Репозиторий закрытый: для скачивания нужен доступ к нему.
+Xcode и сборка исходников для установки не нужны. В DMG уже есть обе архитектуры; macOS автоматически выбирает нужную. ZIP оставлен как альтернативный способ установки. `Source code` в Assets — исходники. Репозиторий закрытый: для скачивания нужен доступ к нему.
 
 ### Проверки сборки
 
-Перед публикацией выполняются XCTest, синтетическая запись MP4 и восстановление после аварии, проверки поворота кадра, универсальная Release-сборка и проверка подписи распакованного приложения. Контрольная сумма ZIP — в `SHA256SUMS.txt`.
+Перед публикацией выполняются XCTest, синтетическая запись MP4 и восстановление после аварии, проверки поворота кадра, универсальная Release-сборка, проверка ZIP, монтирование DMG и проверка подписи приложения после копирования из образа. Контрольные суммы DMG и ZIP — в `SHA256SUMS.txt`.
 
 Версия **{os.environ['RELEASE_VERSION']}**, сборка **{os.environ['GITHUB_RUN_NUMBER']}**. Исходный коммит: [{sha[:7]}](https://github.com/{repo}/commit/{sha}).
 ''', encoding='utf-8')
@@ -53,8 +53,9 @@ else
         --title "SimpleRec $version · сборка $GITHUB_RUN_NUMBER" --notes-file "$notes" --draft
 fi
 
-# Publish only after both files have been uploaded; an interrupted run leaves a draft.
-gh release upload "$tag" build/release/SimpleRec-macOS-universal.zip build/release/SHA256SUMS.txt \
+# Publish only after all files have been uploaded; an interrupted run leaves a draft.
+gh release upload "$tag" build/release/SimpleRec-macOS-universal.dmg \
+    build/release/SimpleRec-macOS-universal.zip build/release/SHA256SUMS.txt \
     --repo "$GITHUB_REPOSITORY" --clobber
 latest=false
 if [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" == "$GITHUB_SHA" ]]; then

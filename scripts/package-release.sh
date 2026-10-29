@@ -10,7 +10,6 @@ release_dir="$task_root/build/release"
 mkdir -p "$release_dir"
 
 COPYFILE_DISABLE=1 ditto -c -k --keepParent --norsrc "$app" "$release_dir/SimpleRec-macOS-universal.zip"
-(cd "$release_dir" && shasum -a 256 SimpleRec-macOS-universal.zip > SHA256SUMS.txt)
 
 # Validate the actual archive that people will download, including executable mode.
 verify_dir="$(mktemp -d "$task_root/build/release-check.XXXXXX")"
@@ -22,5 +21,7 @@ codesign --verify --deep --strict "$verify_dir/SimpleRec.app"
 for architecture in arm64 x86_64; do
     lipo "$verify_dir/SimpleRec.app/Contents/MacOS/SimpleRec" -verify_arch "$architecture"
 done
+./scripts/package-dmg.sh
+(cd "$release_dir" && shasum -a 256 SimpleRec-macOS-universal.dmg SimpleRec-macOS-universal.zip > SHA256SUMS.txt)
 (cd "$release_dir" && shasum -a 256 -c SHA256SUMS.txt)
 printf 'Release archive: %s/SimpleRec-macOS-universal.zip\n' "$release_dir"
