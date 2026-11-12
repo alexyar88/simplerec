@@ -51,9 +51,10 @@ public struct RecordingOptions: Codable, Equatable, Sendable {
     public var zoom: Double = 1
     public var mirrorOutput: Bool = false
     public var includeAudio: Bool = true
+    public var enhanceVoice: Bool = true
     public init() {}
     private enum CodingKeys: String, CodingKey {
-        case aspect, quality, rotation, cropX, cropY, zoom, mirrorOutput, includeAudio
+        case aspect, quality, rotation, cropX, cropY, zoom, mirrorOutput, includeAudio, enhanceVoice
     }
     public init(from decoder: Decoder) throws {
         self.init()
@@ -66,6 +67,7 @@ public struct RecordingOptions: Codable, Equatable, Sendable {
         zoom = (try? values.decodeIfPresent(Double.self, forKey: .zoom)) ?? zoom
         mirrorOutput = (try? values.decodeIfPresent(Bool.self, forKey: .mirrorOutput)) ?? mirrorOutput
         includeAudio = (try? values.decodeIfPresent(Bool.self, forKey: .includeAudio)) ?? includeAudio
+        enhanceVoice = (try? values.decodeIfPresent(Bool.self, forKey: .enhanceVoice)) ?? enhanceVoice
         cropX = cropX.isFinite ? min(1, max(0, cropX)) : 0.5
         cropY = cropY.isFinite ? min(1, max(0, cropY)) : 0.5
         zoom = zoom.isFinite ? min(2, max(1, zoom)) : 1

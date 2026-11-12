@@ -34,6 +34,7 @@ struct RecordingSmoke {
             var options = RecordingOptions()
             options.aspect = portrait ? .portrait : .landscape
             options.includeAudio = !arguments.contains("--silent")
+            options.enhanceVoice = !arguments.contains("--raw-audio")
             if let index = arguments.firstIndex(of: "--rotation"), arguments.count > index + 1,
                let angle = Int(arguments[index + 1]), let rotation = CameraRotation(rawValue: angle) { options.rotation = rotation }
             options.mirrorOutput = arguments.contains("--mirror")
@@ -91,6 +92,12 @@ struct RecordingSmoke {
                 }
             }
             let result = try await writer.finish()
+            guard result.audioProcessingWarning == nil else {
+                throw RecordingError.message(result.audioProcessingWarning!)
+            }
+            guard result.voiceProcessed == (options.includeAudio && options.enhanceVoice) else {
+                throw RecordingError.message("Voice processing was unexpectedly skipped or enabled")
+            }
             var finalUsage = rusage()
             getrusage(RUSAGE_SELF, &finalUsage)
             maxRSS = max(maxRSS, Int64(finalUsage.ru_maxrss))

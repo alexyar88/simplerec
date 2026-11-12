@@ -94,6 +94,11 @@ struct ContentView: View {
                 }
                 Text(model.recordingHint).font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if model.phase == .finishing, let progress = model.audioProcessingProgress {
+                    ProgressView(value: progress).tint(DeskStyle.accent)
+                        .accessibilityLabel("Обработка звука")
+                        .accessibilityValue("\(Int(progress * 100)) процентов")
+                }
             }.frame(maxWidth: .infinity, alignment: .leading)
 
             Button(action: model.performPrimaryAction) {

@@ -25,14 +25,17 @@ public enum RecordingRecovery {
     private static func safeName(_ name: String) -> Bool {
         !name.isEmpty && !name.contains("/") && !name.contains("\\") && name != "." && name != ".."
     }
-    public static func recover(_ item: RecoverableRecording) async throws -> RecordingResult {
+    public static func recover(_ item: RecoverableRecording,
+                               audioProgress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> RecordingResult {
         let asset = AVURLAsset(url: item.source)
         guard let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough) else {
             throw RecordingError.message("В этой записи ещё нет завершённого фрагмента. Исходные данные оставлены в папке.")
         }
         let suffix = UUID().uuidString.prefix(8)
         let output = item.folder.appendingPathComponent("Восстановлено_\(item.manifest.finalName.dropLast(4))_\(suffix).mp4")
-        exporter.outputURL = output
+        let temporary = item.folder.appendingPathComponent(".simplerec-recovery-\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        exporter.outputURL = temporary
         exporter.outputFileType = .mp4
         exporter.shouldOptimizeForNetworkUse = false
         // A crash can leave audio fragments ahead of video. Export only their common
@@ -54,14 +57,14 @@ public enum RecordingRecovery {
         await withCheckedContinuation { continuation in exporter.exportAsynchronously { continuation.resume() } }
         guard exporter.status == .completed else {
             // Incomplete recovery output is ours, source and journal always remain.
-            try? FileManager.default.removeItem(at: output)
             throw exporter.error ?? RecordingError.message("Не удалось восстановить запись. Исходные данные оставлены в папке.")
         }
-        let info: (duration: Double, size: CGSize)
-        do { info = try await MediaValidation.inspect(output, requiresAudio: item.manifest.includesAudio) }
-        catch { try? FileManager.default.removeItem(at: output); throw error }
+        let result = try await Task.detached(priority: .userInitiated) {
+            try await RecordingFinalization.save(source: temporary, to: output, includesAudio: item.manifest.includesAudio,
+                enhanceVoice: item.manifest.enhanceVoice == true, progress: audioProgress)
+        }.value
         // Remove only the manifest after verified recovery; retain the source until user cleans it explicitly.
         try? FileManager.default.removeItem(at: item.manifest.journalURL(in: item.folder))
-        return RecordingResult(url: output, duration: info.duration, bytes: FileSpace.bytes(at: output), size: info.size)
+        return result
     }
 }

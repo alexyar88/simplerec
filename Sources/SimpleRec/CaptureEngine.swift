@@ -25,6 +25,7 @@ enum CaptureEvent: Sendable {
     case connected
     case started(String)
     case finishing(String?)
+    case audioProcessing(Double)
     case saved(RecordingResult, warning: String?)
     case failed(String)
 }
@@ -300,7 +301,7 @@ final class CaptureEngine: NSObject, CaptureDriving, AVCaptureVideoDataOutputSam
         let callbackQueue = queue
         Task { [weak self] in
             do {
-                let result = try await writer.finish()
+                let result = try await writer.finish { [weak self] progress in self?.emit(.audioProcessing(progress)) }
                 callbackQueue.async { [weak self] in self?.finishing = false; self?.emit(.saved(result, warning: capturedWarning)) }
             } catch {
                 callbackQueue.async { [weak self] in

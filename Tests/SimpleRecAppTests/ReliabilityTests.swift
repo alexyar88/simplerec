@@ -17,6 +17,29 @@ import AVFoundation
 }
 
 final class ReliabilityTests: XCTestCase {
+    @MainActor func testVoiceProcessingStaysBusyAndFallbackDoesNotClaimInterruptedVideo() {
+        let capture = FakeCapture()
+        let model = AppModel(engine: capture, preferences: MemoryPreferences(), runUpdates: false)
+        capture.emit(.finishing(nil))
+        capture.emit(.audioProcessing(0.42))
+        XCTAssertEqual(model.phase, .finishing)
+        XCTAssertTrue(model.primaryDisabled)
+        XCTAssertEqual(model.status, "Обрабатываем звук… 42%")
+        model.performPrimaryAction()
+        XCTAssertEqual(capture.starts, 0)
+        var result = RecordingResult(url: URL(fileURLWithPath: "/tmp/voice-fallback.mp4"), duration: 10, bytes: 1000, size: .zero)
+        result.audioProcessingWarning = "Видео сохранено с исходным звуком. Недостаточно места."
+        capture.emit(.saved(result, warning: nil))
+        XCTAssertEqual(model.phase, .idle)
+        XCTAssertNil(model.audioProcessingProgress)
+        XCTAssertFalse(model.savedFileWasInterrupted)
+        XCTAssertEqual(model.lastFile, result.url)
+        XCTAssertEqual(model.errorMessage, result.audioProcessingWarning)
+        XCTAssertEqual(model.savedFileMessage, "Видео сохранено с исходным звуком")
+        capture.emit(.audioProcessing(1))
+        XCTAssertNil(model.audioProcessingProgress, "Ignore late processing updates after completion")
+    }
+
     @MainActor func testCameraFailureDuringCountdownCancelsDeferredStart() async {
         let capture = FakeCapture(), delay = Suspension()
         let waiting = expectation(description: "Countdown suspended")

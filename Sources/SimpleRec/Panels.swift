@@ -120,6 +120,9 @@ struct RecordingSettingsSheet: View {
                         if model.microphones.isEmpty { Text("Микрофон не найден").tag("") }
                         ForEach(model.microphones) { Text($0.name).tag($0.id) }
                     }.disabled(model.connecting)
+                    Toggle("Выравнивать громкость голоса", isOn: $model.settings.recording.enhanceVoice)
+                    Text("После остановки подготовим звук для публикации. Понадобится немного времени.")
+                        .font(.caption).foregroundStyle(.secondary)
                 } else {
                     Label("Видео будет без звука", systemImage: "mic.slash").foregroundStyle(.orange).font(.callout)
                 }
@@ -245,6 +248,10 @@ struct RecoveryView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(item.manifest.created.formatted(date: .abbreviated, time: .shortened)).font(.headline)
                                 Text(AppModel.sizeString(item.bytes)).font(.caption).foregroundStyle(.secondary)
+                                if model.recoveringID == item.id, let progress = model.audioProcessingProgress {
+                                    Text("Обрабатываем звук… \(Int(progress * 100))%")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
                             }
                             Spacer()
                             if model.recoveringID == item.id { ProgressView().controlSize(.small) }

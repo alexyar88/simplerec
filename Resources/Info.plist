@@ -7,8 +7,8 @@
     <key>CFBundleIconFile</key><string>SimpleRec.icns</string>
     <key>CFBundleDisplayName</key><string>SimpleRec</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>1.4.0</string>
-    <key>CFBundleVersion</key><string>10</string>
+    <key>CFBundleShortVersionString</key><string>1.5.0</string>
+    <key>CFBundleVersion</key><string>11</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSCameraUsageDescription</key><string>SimpleRec использует камеру для превью и записи ваших видео в выбранную папку.</string>

@@ -11,6 +11,7 @@ public struct RecordingManifest: Codable, Identifiable, Sendable {
     public let includesAudio: Bool
     public let width: Int
     public let height: Int
+    public var enhanceVoice: Bool? = nil // Absent in journals written before voice processing.
     public func journalURL(in folder: URL) -> URL { folder.appendingPathComponent(".simplerec-\(id.uuidString).json") }
 }
 
@@ -19,6 +20,8 @@ public struct RecordingResult: Sendable {
     public let duration: Double
     public let bytes: Int64
     public let size: CGSize
+    public var voiceProcessed = false
+    public var audioProcessingWarning: String? = nil
 }
 
 /// All append calls must be serialized. Finish only after the producer has detached this writer.
@@ -58,7 +61,8 @@ public final class RecordingWriter {
         let stem = "\(formatter.string(from: date))_\(id.uuidString.prefix(8))"
         manifest = RecordingManifest(id: id, created: date, partialName: ".\(stem).partial.mp4",
                                      finalName: "\(stem).mp4", includesAudio: options.includeAudio,
-                                     width: Int(geometry.output.width), height: Int(geometry.output.height))
+                                     width: Int(geometry.output.width), height: Int(geometry.output.height),
+                                     enhanceVoice: options.enhanceVoice)
         partialURL = folder.appendingPathComponent(manifest.partialName)
         finalURL = folder.appendingPathComponent(manifest.finalName)
         writer = try AVAssetWriter(outputURL: partialURL, fileType: .mp4)
@@ -163,7 +167,7 @@ public final class RecordingWriter {
         if !audioEnded, writer.status == .writing { audio?.markAsFinished(); audioEnded = true }
     }
 
-    public func finish() async throws -> RecordingResult {
+    public func finish(audioProgress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> RecordingResult {
         guard frameCount > 0 else {
             // Only an empty recording is discarded. Never cancel a writer containing media.
             writer.cancelWriting()
@@ -184,13 +188,13 @@ public final class RecordingWriter {
         guard writer.status == .completed else {
             throw writer.error ?? RecordingError.message("MP4 не завершён. Частичная запись сохранена для восстановления.")
         }
-        let inspected = try await MediaValidation.inspect(partialURL, requiresAudio: options.includeAudio)
-        guard !FileManager.default.fileExists(atPath: finalURL.path) else {
-            throw RecordingError.message("Файл с таким именем уже существует. Исходная запись сохранена.")
-        }
-        try FileManager.default.moveItem(at: partialURL, to: finalURL)
+        let source = partialURL, destination = finalURL, options = options
+        let result = try await Task.detached(priority: .userInitiated) {
+            try await RecordingFinalization.save(source: source, to: destination,
+                includesAudio: options.includeAudio, enhanceVoice: options.enhanceVoice, progress: audioProgress)
+        }.value
         try? FileManager.default.removeItem(at: manifest.journalURL(in: folder))
-        return RecordingResult(url: finalURL, duration: inspected.duration, bytes: FileSpace.bytes(at: finalURL), size: inspected.size)
+        return result
     }
 }
 

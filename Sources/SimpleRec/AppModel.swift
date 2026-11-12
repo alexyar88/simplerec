@@ -35,6 +35,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var hasScript = false
     @Published var permissionHelp = false
     @Published var phase: RecordingPhase = .idle
+    @Published private(set) var audioProcessingProgress: Double?
     @Published var cameras: [CaptureDeviceChoice] = []
     @Published var microphones: [CaptureDeviceChoice] = []
     @Published var connecting = false
@@ -169,7 +170,9 @@ final class AppModel: ObservableObject {
             if !hasScript || scriptFitsViewport { return "Идёт запись" }
             if textFinished { return "Текст закончился · запись идёт" }
             return playing ? "Идёт запись" : "Текст на паузе · запись идёт"
-        case .finishing: return "Завершение и проверка MP4…"
+        case .finishing:
+            if let progress = audioProcessingProgress { return "Обрабатываем звук… \(Int(progress * 100))%" }
+            return "Завершение и проверка MP4…"
         }
     }
     var estimatedSize: String { Self.sizeString(settings.recording.quality.estimatedBytes(minutes: 30)) }
@@ -218,7 +221,7 @@ final class AppModel: ObservableObject {
         case .recording:
             if hasScript && scriptFitsViewport { return "Весь текст виден — прокрутка не нужна." }
             return hasScript ? "Пауза текста не останавливает видео." : "Нажмите «Стоп и сохранить», когда закончите."
-        case .finishing: return "Дождитесь сообщения о сохранении."
+        case .finishing: return audioProcessingProgress == nil ? "Дождитесь сообщения о сохранении." : "Выравниваем громкость голоса. Дождитесь готового файла."
         }
     }
     var primaryTitle: String {
@@ -509,16 +512,25 @@ final class AppModel: ObservableObject {
     func recover(_ item: RecoverableRecording) {
         guard !phase.busy, recoveringID == nil else { return }
         recoveringID = item.id
-        Task {
+        audioProcessingProgress = nil
+        Task { [self] in
             do {
-                let result = try await RecordingRecovery.recover(item)
+                let result = try await RecordingRecovery.recover(item) { [weak self] progress in
+                    Task { @MainActor in
+                        guard self?.recoveringID == item.id else { return }
+                        self?.audioProcessingProgress = progress
+                    }
+                }
                 lastFile = result.url; fileName = result.url.lastPathComponent; bytes = result.bytes; seconds = result.duration
                 savedFileMessage = "Запись восстановлена"
                 savedFileWasInterrupted = false
                 savedFileDetails = "\(Self.timeString(result.duration)) · \(Self.sizeString(result.bytes))"
+                if result.voiceProcessed { savedFileDetails += " · Звук выровнен" }
+                if let warning = result.audioProcessingWarning { errorMessage = warning }
                 notice = connected ? "Камера готова к записи" : "Камера выключена"; scanRecovery()
             } catch { errorMessage = error.localizedDescription }
             recoveringID = nil
+            audioProcessingProgress = nil
         }
     }
     func flushSettings() {
@@ -555,22 +567,32 @@ final class AppModel: ObservableObject {
         case .started(let name):
             // Stop can already be queued while the first-frame notification is in flight.
             guard phase != .finishing else { return }
+            audioProcessingProgress = nil
             fileName = name; phase = .recording; playing = hasScript && !scriptFitsViewport
             if hasScript { setPrompterVisible(true) }
         case .finishing(let warning):
+            audioProcessingProgress = nil
             cancelPreparation(); phase = .finishing; playing = false; if let warning { notice = warning }
+        case .audioProcessing(let progress):
+            guard phase == .finishing else { return }
+            audioProcessingProgress = min(1, max(0, progress))
         case .saved(let result, let warning):
             cancelPreparation()
+            audioProcessingProgress = nil
             phase = .idle; resetPrompter(); endActivity()
             lastFile = result.url; fileName = result.url.lastPathComponent; seconds = result.duration; bytes = result.bytes
             savedFileMessage = warning == nil ? "Видео сохранено" : "Сохранена часть записи"
+            if warning == nil && result.audioProcessingWarning != nil { savedFileMessage = "Видео сохранено с исходным звуком" }
             savedFileWasInterrupted = warning != nil
             savedFileDetails = "\(Self.timeString(result.duration)) · \(Self.sizeString(result.bytes))"
+            if result.voiceProcessed { savedFileDetails += " · Звук выровнен" }
             notice = connected ? "Камера готова к записи" : "Камера выключена"
-            if let warning { errorMessage = warning }
+            let messages = [warning, result.audioProcessingWarning].compactMap { $0 }
+            if !messages.isEmpty { errorMessage = messages.joined(separator: "\n") }
             scanRecovery(); onSafeToQuit?(true)
         case .failed(let message):
             cancelPreparation()
+            audioProcessingProgress = nil
             connectionTask?.cancel(); connectionTask = nil
             phase = .idle; playing = false; connecting = false; needsReconnect = false; endActivity()
             connected = !intentionallyDisconnected && engine.readSnapshot().connected
