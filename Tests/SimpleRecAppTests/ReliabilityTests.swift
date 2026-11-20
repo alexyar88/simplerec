@@ -178,14 +178,15 @@ final class ReliabilityTests: XCTestCase {
         XCTAssertEqual(model.savedFileDetails, details)
     }
 
-    @MainActor func testStartingRecordingRevealsHiddenScriptAndProgressStaysBounded() async {
+    @MainActor func testStartingRecordingKeepsHiddenScriptPausedAndProgressStaysBounded() async {
         let capture = FakeCapture()
         let model = AppModel(engine: capture, preferences: MemoryPreferences(), runUpdates: false)
         model.settings.script = "Сценарий для съёмки"
         model.setMetrics(height: 800, viewportHeight: 200, paragraphs: [0, 400])
         model.setPrompterVisible(false)
         capture.emit(.started("test.mp4"))
-        XCTAssertTrue(model.workspace.showPrompter)
+        XCTAssertFalse(model.workspace.showPrompter)
+        XCTAssertFalse(model.playing)
         model.scrollOffset = 400
         XCTAssertGreaterThan(model.scriptProgress, 0)
         XCTAssertLessThan(model.scriptProgress, 1)

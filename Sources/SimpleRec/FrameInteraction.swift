@@ -56,12 +56,20 @@ enum FrameTransform {
                           y: clamp(start.minY + delta.height, bounds.minY, bounds.maxY - start.height),
                           width: start.width, height: start.height)
         }
-        let sx = region.horizontal, sy = region.vertical
+        var sx = region.horizontal, sy = region.vertical
         if let ratio = aspect {
+            if sx != 0 && sy != 0 {
+                // At the bezel a corner can still be pulled along the screen edge.
+                let roomX = sx < 0 ? start.minX - bounds.minX : bounds.maxX - start.maxX
+                let roomY = sy < 0 ? start.minY - bounds.minY : bounds.maxY - start.maxY
+                let pullX = sx * delta.width / ratio, pullY = sy * delta.height
+                if roomY <= 1 && pullX > abs(pullY) { sy = 0 }
+                else if roomX <= 1 && pullY > abs(pullX) { sx = 0 }
+            }
             let anchorX = sx < 0 ? start.maxX : (sx > 0 ? start.minX : start.midX)
             let anchorY = sy < 0 ? start.maxY : (sy > 0 ? start.minY : start.midY)
-            let availableWidth = sx < 0 ? anchorX - bounds.minX : (sx > 0 ? bounds.maxX - anchorX : 2 * min(anchorX - bounds.minX, bounds.maxX - anchorX))
-            let availableHeight = sy < 0 ? anchorY - bounds.minY : (sy > 0 ? bounds.maxY - anchorY : 2 * min(anchorY - bounds.minY, bounds.maxY - anchorY))
+            let availableWidth = sx < 0 ? anchorX - bounds.minX : (sx > 0 ? bounds.maxX - anchorX : bounds.width)
+            let availableHeight = sy < 0 ? anchorY - bounds.minY : (sy > 0 ? bounds.maxY - anchorY : bounds.height)
             let change: CGFloat
             if sx == 0 { change = sy * delta.height }
             else if sy == 0 { change = sx * delta.width / ratio }
@@ -69,8 +77,10 @@ enum FrameTransform {
             let maxHeight = max(1, min(maximum.height, maximum.width / ratio, availableHeight, availableWidth / ratio))
             let minHeight = min(maxHeight, max(minimum.height, minimum.width / ratio))
             let height = clamp(start.height + change, minHeight, maxHeight), width = height * ratio
-            return CGRect(x: anchorX - (sx < 0 ? width : (sx == 0 ? width / 2 : 0)),
-                          y: anchorY - (sy < 0 ? height : (sy == 0 ? height / 2 : 0)), width: width, height: height)
+            // Keep the opposite edge fixed. On the other axis, center until the preview meets the screen edge.
+            let x = sx == 0 ? clamp(anchorX - width / 2, bounds.minX, bounds.maxX - width) : (sx < 0 ? anchorX - width : anchorX)
+            let y = sy == 0 ? clamp(anchorY - height / 2, bounds.minY, bounds.maxY - height) : (sy < 0 ? anchorY - height : anchorY)
+            return CGRect(x: x, y: y, width: width, height: height)
         }
         var rect = start
         if sx != 0 {
@@ -96,7 +106,7 @@ struct FrameMenuAction {
     let action: () -> Void
 }
 
-/// AppKit owns mouse tracking and cursor rectangles, with no visible resize controls.
+/// The same hit regions drive the hover cursor and the drag.
 struct FrameInteraction: NSViewRepresentable {
     var enabled = true
     var menu: [FrameMenuAction] = []
@@ -118,7 +128,6 @@ struct FrameInteraction: NSViewRepresentable {
 final class FrameInteractionView: NSView {
     var interaction: FrameInteraction?
     var interactionEnabled = true
-    private var tracking: NSTrackingArea?
     private var downPoint: CGPoint?
     private var region: FrameRegion = .move
     private var dragging = false
@@ -129,39 +138,28 @@ final class FrameInteractionView: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         setAccessibilityElement(false)
+        // Nonactivating panels still need hover events over other apps. AppKit
+        // delivers cursorUpdate only for an active app or window tracking area.
+        let trackingOptions: [NSTrackingArea.Options] = [
+            [.activeAlways, .inVisibleRect, .mouseEnteredAndExited, .mouseMoved],
+            [.activeInActiveApp, .inVisibleRect, .cursorUpdate]
+        ]
+        for options in trackingOptions {
+            addTrackingArea(NSTrackingArea(rect: .zero, options: options, owner: self, userInfo: nil))
+        }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: .zero, options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited, .mouseMoved, .cursorUpdate], owner: self, userInfo: nil)
-        addTrackingArea(area); tracking = area
-    }
-    override func resetCursorRects() {
-        guard interactionEnabled else { addCursorRect(bounds, cursor: .arrow); return }
-        // Edge and corner cursors override the open-hand area.
-        let c = min(14, min(bounds.width, bounds.height) / 3), e: CGFloat = 6
-        addCursorRect(bounds.insetBy(dx: e, dy: e), cursor: .openHand)
-        for (rect, region) in [
-            (CGRect(x: 0, y: c, width: e, height: max(0, bounds.height - 2 * c)), FrameRegion.left),
-            (CGRect(x: bounds.width - e, y: c, width: e, height: max(0, bounds.height - 2 * c)), .right),
-            (CGRect(x: c, y: 0, width: max(0, bounds.width - 2 * c), height: e), .top),
-            (CGRect(x: c, y: bounds.height - e, width: max(0, bounds.width - 2 * c), height: e), .bottom),
-            (CGRect(x: 0, y: 0, width: c, height: c), .topLeft),
-            (CGRect(x: bounds.width - c, y: 0, width: c, height: c), .topRight),
-            (CGRect(x: 0, y: bounds.height - c, width: c, height: c), .bottomLeft),
-            (CGRect(x: bounds.width - c, y: bounds.height - c, width: c, height: c), .bottomRight)
-        ] { if !rect.isEmpty { addCursorRect(rect, cursor: region.cursor) } }
-    }
     private func updateCursor(_ event: NSEvent) {
-        guard !dragging else { return }
+        if dragging {
+            (region == .move ? NSCursor.closedHand : region.cursor).set()
+            return
+        }
         let point = convert(event.locationInWindow, from: nil)
-        (interactionEnabled ? FrameRegion.hit(at: point, size: bounds.size).cursor : .arrow).set()
+        (interactionEnabled && visibleRect.contains(point) ? FrameRegion.hit(at: point, size: bounds.size).cursor : .arrow).set()
     }
     override func cursorUpdate(with event: NSEvent) { updateCursor(event) }
     override func mouseEntered(with event: NSEvent) { updateCursor(event) }
     override func mouseMoved(with event: NSEvent) { updateCursor(event) }
-    override func mouseExited(with event: NSEvent) { if !dragging { NSCursor.arrow.set() } }
     override func mouseDown(with event: NSEvent) {
         guard interactionEnabled else { return }
         window?.makeKey()
@@ -177,8 +175,8 @@ final class FrameInteractionView: NSView {
             guard hypot(delta.width, delta.height) >= 2 else { return }
             dragging = true; interaction?.onStart(region)
         }
-        (region == .move ? NSCursor.closedHand : region.cursor).set()
         interaction?.onChange(region, delta)
+        updateCursor(event)
     }
     private func screenPoint(for event: NSEvent) -> CGPoint {
         window?.convertPoint(toScreen: event.locationInWindow) ?? event.locationInWindow
@@ -186,7 +184,6 @@ final class FrameInteractionView: NSView {
     override func mouseUp(with event: NSEvent) {
         if dragging { interaction?.onEnd() }
         dragging = false; downPoint = nil
-        window?.invalidateCursorRects(for: self)
         updateCursor(event)
     }
     override func scrollWheel(with event: NSEvent) {

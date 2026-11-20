@@ -155,7 +155,12 @@ final class AppModel: ObservableObject {
     var folder: URL { URL(fileURLWithPath: settings.folderPath, isDirectory: true) }
     var workspace: WorkspaceSettings {
         get { settings.workspace ?? WorkspaceSettings() }
-        set { settings.workspace = newValue }
+        set {
+            let previous = settings.workspace ?? WorkspaceSettings()
+            let visibilityChanged = previous.showPrompter != newValue.showPrompter || previous.showPreview != newValue.showPreview
+            settings.workspace = newValue
+            if visibilityChanged { flushSettings() }
+        }
     }
     var status: String {
         switch phase {
@@ -165,9 +170,9 @@ final class AppModel: ObservableObject {
             return notice
         case .preparing: return "Проверка папки и свободного места…"
         case .countdown(let n): return "Начало через \(n)…"
-        case .starting: return "Ожидание первого кадра…"
+        case .starting: return settings.recording.includeAudio ? "Ожидание камеры и микрофона…" : "Ожидание первого кадра…"
         case .recording:
-            if !hasScript || scriptFitsViewport { return "Идёт запись" }
+            if !workspace.showPrompter || !hasScript || scriptFitsViewport { return "Идёт запись" }
             if textFinished { return "Текст закончился · запись идёт" }
             return playing ? "Идёт запись" : "Текст на паузе · запись идёт"
         case .finishing:
@@ -213,14 +218,14 @@ final class AppModel: ObservableObject {
             if connecting { return "Дождитесь изображения с камеры." }
             if !connected { return "Сначала проверьте кадр и звук." }
             let start = settings.countdown == 0 ? "Без отсчёта" : "Отсчёт \(settings.countdown) с"
-            if hasScript && scriptFitsViewport { return "\(start) · текст останется неподвижным" }
-            return hasScript ? "\(start) · текст начнётся с начала" : "\(start) · запись без суфлёра"
+            guard workspace.showPrompter && hasScript else { return "\(start) · запись без суфлёра" }
+            return scriptFitsViewport ? "\(start) · текст останется неподвижным" : "\(start) · текст начнётся с начала"
         case .preparing: return "Проверяем, что видео можно сохранить."
         case .countdown: return "Приготовьтесь. Esc — отменить."
         case .starting: return "Запись начнётся с первого кадра."
         case .recording:
-            if hasScript && scriptFitsViewport { return "Весь текст виден — прокрутка не нужна." }
-            return hasScript ? "Пауза текста не останавливает видео." : "Нажмите «Стоп и сохранить», когда закончите."
+            guard workspace.showPrompter && hasScript else { return "Нажмите «Стоп и сохранить», когда закончите." }
+            return scriptFitsViewport ? "Весь текст виден — прокрутка не нужна." : "Пауза текста не останавливает видео."
         case .finishing: return audioProcessingProgress == nil ? "Дождитесь сообщения о сохранении." : "Выравниваем громкость голоса. Дождитесь готового файла."
         }
     }
@@ -568,8 +573,8 @@ final class AppModel: ObservableObject {
             // Stop can already be queued while the first-frame notification is in flight.
             guard phase != .finishing else { return }
             audioProcessingProgress = nil
-            fileName = name; phase = .recording; playing = hasScript && !scriptFitsViewport
-            if hasScript { setPrompterVisible(true) }
+            fileName = name; phase = .recording
+            playing = workspace.showPrompter && hasScript && !scriptFitsViewport
         case .finishing(let warning):
             audioProcessingProgress = nil
             cancelPreparation(); phase = .finishing; playing = false; if let warning { notice = warning }

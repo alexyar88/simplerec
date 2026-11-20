@@ -44,8 +44,9 @@ struct OverlayContent: View {
 
     var body: some View {
         surface
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipShape(RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(0.22), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(0.22), lineWidth: 1).allowsHitTesting(false))
             .overlay(interaction)
             .overlay(alignment: .topTrailing) { closeButton }
             .overlay { messages }

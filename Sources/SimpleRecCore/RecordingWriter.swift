@@ -39,6 +39,10 @@ public final class RecordingWriter {
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
     private let options: RecordingOptions
     private var origin: CMTime?
+    private var lastVideoTime: CMTime?
+    private var lastAudioTime: CMTime?
+    public private(set) var videoEndTime: CMTime?
+    public private(set) var audioEndTime: CMTime?
     private var videoEnded = false
     private var audioEnded = false
     public private(set) var frameCount = 0
@@ -127,10 +131,15 @@ public final class RecordingWriter {
     }
 
     @discardableResult
-    public func appendVideo(_ buffer: CVPixelBuffer, at timestamp: CMTime) throws -> Bool {
+    public func appendVideo(_ buffer: CVPixelBuffer, at timestamp: CMTime, duration frameDuration: CMTime = .invalid) throws -> Bool {
         guard writer.status == .writing else {
             throw writer.error ?? RecordingError.message("Запись видео прервана.")
         }
+        guard timestamp.isNumeric else { throw RecordingError.message("Камера передала кадр без метки времени.") }
+        if let lastVideoTime, timestamp < lastVideoTime {
+            throw RecordingError.message("Время камеры изменилось во время записи.")
+        }
+        if lastVideoTime == timestamp { droppedFrames += 1; return false }
         guard video.isReadyForMoreMediaData else { droppedFrames += 1; return false }
         if origin == nil { origin = timestamp; writer.startSession(atSourceTime: timestamp) }
         guard let pool = adaptor.pixelBufferPool else { throw RecordingError.message("Не удалось выделить видеобуфер.") }
@@ -143,28 +152,46 @@ public final class RecordingWriter {
             throw writer.error ?? RecordingError.message("Не удалось записать видеокадр.")
         }
         frameCount += 1
-        duration = max(duration, CMTimeGetSeconds(timestamp - origin!) + 1.0 / 30)
+        lastVideoTime = timestamp
+        let end = timestamp + (frameDuration.isNumeric && frameDuration > .zero ? frameDuration : CMTime(value: 1, timescale: 30))
+        videoEndTime = end
+        duration = (end - origin!).seconds
         return true
     }
 
     @discardableResult
     public func appendAudio(_ sample: CMSampleBuffer) throws -> Bool {
-        guard let audio, let origin else { return false }
-        let time = CMSampleBufferGetPresentationTimeStamp(sample)
-        guard time >= origin else { return false }
+        try appendAudioIfReady(sample) == .appended
+    }
+
+    public enum AudioAppendResult { case appended, skipped, retry }
+
+    public func appendAudioIfReady(_ sample: CMSampleBuffer) throws -> AudioAppendResult {
+        guard let audio, !audioEnded else { return .skipped }
         guard writer.status == .writing else { throw writer.error ?? RecordingError.message("Запись звука прервана.") }
-        guard audio.isReadyForMoreMediaData else { return false }
+        guard let origin else { return .retry }
+        let time = sample.presentationTimeStamp
+        guard time.isNumeric else { throw RecordingError.message("Микрофон передал звук без метки времени.") }
+        if let lastAudioTime, time < lastAudioTime {
+            throw RecordingError.message("Время микрофона изменилось во время записи.")
+        }
+        if lastAudioTime == time { return .skipped }
+        // The writer edits a straddling buffer at the session boundary. Only discard wholly earlier audio.
+        if time < origin && (!sample.duration.isNumeric || time + sample.duration <= origin) { return .skipped }
+        guard audio.isReadyForMoreMediaData else { return .retry }
         guard audio.append(sample) else { throw writer.error ?? RecordingError.message("Не удалось записать звук.") }
         audioCount += 1
-        return true
+        lastAudioTime = time
+        audioEndTime = sample.duration.isNumeric ? time + sample.duration : time
+        return .appended
     }
 
     /// Signal each producer's end independently so fragment interleaving can drain the other track.
     public func markVideoFinished() {
-        if !videoEnded, writer.status == .writing { video.markAsFinished(); videoEnded = true }
+        if !videoEnded, origin != nil, writer.status == .writing { video.markAsFinished(); videoEnded = true }
     }
     public func markAudioFinished() {
-        if !audioEnded, writer.status == .writing { audio?.markAsFinished(); audioEnded = true }
+        if !audioEnded, origin != nil, writer.status == .writing { audio?.markAsFinished(); audioEnded = true }
     }
 
     public func finish(audioProgress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> RecordingResult {
@@ -175,9 +202,9 @@ public final class RecordingWriter {
             throw RecordingError.message("Камера не передала ни одного кадра. Запись не создана.")
         }
         if writer.status == .writing {
-            if let origin {
+            if let videoEndTime {
                 // A disconnected camera can leave a few seconds of audio after the last frame.
-                writer.endSession(atSourceTime: origin + CMTime(seconds: duration, preferredTimescale: 60_000))
+                writer.endSession(atSourceTime: videoEndTime)
             }
             markVideoFinished()
             markAudioFinished()

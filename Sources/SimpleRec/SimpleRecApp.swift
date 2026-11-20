@@ -66,7 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var previewPanel: OverlayPanel?
     private var prompterPanel: OverlayPanel?
     private var waitingToQuit = false
-    private var interactionStart: [OverlayKind: CGRect] = [:]
+    private var interactionStart: [OverlayKind: (frame: CGRect, bounds: CGRect)] = [:]
     private var screenObserver: Any?
 
     func install(window: NSWindow, model: AppModel) {
@@ -123,15 +123,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.appearance = NSAppearance(named: .darkAqua)
         panel.backgroundColor = .clear; panel.isOpaque = false
         panel.hasShadow = true; panel.hidesOnDeactivate = false
+        panel.acceptsMouseMovedEvents = true
+        panel.isRestorable = false
         panel.isReleasedWhenClosed = false
         panel.isMovableByWindowBackground = false
         panel.isExcludedFromWindowsMenu = false
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .participatesInCycle]
         let host = NSHostingView(rootView: OverlayContent(model: model!, kind: kind,
-            onStart: { [weak self] _ in self?.beginInteraction(kind) },
+            onStart: { [weak self] region in self?.beginInteraction(kind, region: region) },
             onChange: { [weak self] region, delta in self?.changePanel(kind, region: region, delta: delta) },
             onEnd: { [weak self] in self?.endInteraction(kind) }))
+        // Panel geometry is controlled by the drag and the saved workspace frame.
+        host.sizingOptions = []
         host.wantsLayer = true
         host.layer?.backgroundColor = NSColor.clear.cgColor
         panel.contentView = host
@@ -194,20 +198,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         syncWindows()
     }
-    private func beginInteraction(_ kind: OverlayKind) {
+    private func beginInteraction(_ kind: OverlayKind, region: FrameRegion) {
         guard let panel = panel(kind) else { return }
-        interactionStart[kind] = CGRect(x: panel.frame.minX, y: -panel.frame.maxY, width: panel.frame.width, height: panel.frame.height)
+        let desktop = screenFrames.reduce(CGRect.null) { $0.union($1) }
+        guard !desktop.isNull else { return }
+        let screen = panel.screen?.visibleFrame ?? desktop
+        // A move can cross displays. An in-screen resize uses that display's actual available space.
+        let visible = region == .move || !screen.contains(panel.frame) ? desktop : screen
+        interactionStart[kind] = (
+            CGRect(x: panel.frame.minX, y: -panel.frame.maxY, width: panel.frame.width, height: panel.frame.height),
+            CGRect(x: visible.minX, y: -visible.maxY, width: visible.width, height: visible.height)
+        )
     }
     private func changePanel(_ kind: OverlayKind, region: FrameRegion, delta: CGSize) {
         guard let model, let panel = panel(kind), let start = interactionStart[kind] else { return }
-        let visible = screenFrames.reduce(CGRect.null) { $0.union($1) }
-        guard !visible.isNull else { return }
-        let bounds = CGRect(x: visible.minX, y: -visible.maxY, width: visible.width, height: visible.height)
         let ratio = kind == .preview ? model.settings.recording.aspect.ratio : nil
-        let minimum = kind == .preview ? CGSize(width: 48 * ratio!, height: 48) : CGSize(width: 240, height: 120)
-        let maximum = kind == .preview ? CGSize(width: 720 * ratio!, height: 720) : visible.size
-        let rect = FrameTransform.apply(start: start, delta: delta, region: region, bounds: bounds,
-                                        minimum: minimum, maximum: maximum, aspect: ratio)
+        let minimum = ratio.map { CGSize(width: 48 * $0, height: 48) } ?? CGSize(width: 240, height: 120)
+        let rect = FrameTransform.apply(start: start.frame, delta: delta, region: region, bounds: start.bounds,
+                                        minimum: minimum, maximum: start.bounds.size, aspect: ratio)
         panel.setFrame(CGRect(x: rect.minX, y: -rect.maxY, width: rect.width, height: rect.height), display: true)
     }
     private func endInteraction(_ kind: OverlayKind) {
