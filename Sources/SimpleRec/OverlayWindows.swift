@@ -47,9 +47,11 @@ struct OverlayContent: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipShape(RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(0.22), lineWidth: 1).allowsHitTesting(false))
+            .opacity(kind == .preview ? min(1, max(0.15, model.workspace.previewOpacity)) : 1)
             .overlay(interaction)
             .overlay(alignment: .topTrailing) { closeButton }
             .overlay { messages }
+            .overlay(alignment: .bottom) { recordingIndicator }
             .onHover { hovering = $0 }
             .preferredColorScheme(.dark).tint(DeskStyle.accent)
             .help(kind == .prompter ? "Перетащите текст. Размер — за края и углы, прокрутка — колёсиком." : "Перетащите изображение. Размер — за края и углы.")
@@ -86,7 +88,7 @@ struct OverlayContent: View {
         }
     }
     @ViewBuilder private var messages: some View {
-        if kind == .prompter && !model.hasScript {
+        if kind == .prompter && !model.hasScript && !model.phase.busy {
             VStack(spacing: 12) {
                 Text("Ваш текст — рядом с камерой").font(.headline)
                 Button("Добавить текст") { model.present(.script) }.disabled(model.phase.busy)
@@ -97,6 +99,27 @@ struct OverlayContent: View {
             Text("\(count)").font(.system(size: kind == .prompter ? 64 : 36, weight: .medium, design: .rounded))
                 .padding(18).background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 14))
                 .allowsHitTesting(false)
+        }
+    }
+    @ViewBuilder var recordingIndicator: some View {
+        if model.phase == .preparing || model.phase == .starting || model.phase == .recording {
+            let recording = model.phase == .recording
+            let title = recording ? "Запись" : "Подготовка"
+            let icon = Image(systemName: recording ? "record.circle.fill" : "hourglass")
+                .foregroundStyle(recording ? Color.red : .yellow)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 3) { icon; Text(title) }.fixedSize()
+                HStack(spacing: 3) { icon; Text(recording ? "REC" : "Ждём") }.fixedSize()
+                icon
+            }
+            .font(.system(size: 10, weight: .semibold)).foregroundStyle(.white)
+            .padding(.horizontal, 4).frame(height: 14)
+            .background(.black.opacity(0.85), in: Capsule())
+            .padding(.horizontal, 2)
+            .padding(.bottom, kind == .prompter ? 0 : 3)
+            .allowsHitTesting(false)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(recording ? "Идёт запись" : "Подготовка к записи")
         }
     }
     private func hide() {

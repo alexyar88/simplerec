@@ -12,7 +12,10 @@ public struct RecoverableRecording: Identifiable, Sendable {
 
 public enum RecordingRecovery {
     public static func find(in folder: URL) -> [RecoverableRecording] {
-        guard let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) else { return [] }
+        (try? scan(in: folder)) ?? []
+    }
+    public static func scan(in folder: URL) throws -> [RecoverableRecording] {
+        let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
         return files.filter { $0.lastPathComponent.hasPrefix(".simplerec-") && $0.pathExtension == "json" }.compactMap { journal in
             guard let data = try? Data(contentsOf: journal), let manifest = try? JSONDecoder().decode(RecordingManifest.self, from: data),
                   safeName(manifest.partialName), safeName(manifest.finalName),

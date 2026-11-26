@@ -28,16 +28,66 @@ final class ReliabilityTests: XCTestCase {
         model.performPrimaryAction()
         XCTAssertEqual(capture.starts, 0)
         var result = RecordingResult(url: URL(fileURLWithPath: "/tmp/voice-fallback.mp4"), duration: 10, bytes: 1000, size: .zero)
-        result.audioProcessingWarning = "Видео сохранено с исходным звуком. Недостаточно места."
+        result.audioProcessingWarning = "Не удалось выровнять громкость. Недостаточно места."
         capture.emit(.saved(result, warning: nil))
         XCTAssertEqual(model.phase, .idle)
         XCTAssertNil(model.audioProcessingProgress)
         XCTAssertFalse(model.savedFileWasInterrupted)
         XCTAssertEqual(model.lastFile, result.url)
-        XCTAssertEqual(model.errorMessage, result.audioProcessingWarning)
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(model.savedAudioWarning, result.audioProcessingWarning)
         XCTAssertEqual(model.savedFileMessage, "Видео сохранено с исходным звуком")
         capture.emit(.audioProcessing(1))
         XCTAssertNil(model.audioProcessingProgress, "Ignore late processing updates after completion")
+        result.audioProcessingWarning = nil
+        capture.emit(.saved(result, warning: nil))
+        XCTAssertNil(model.savedAudioWarning)
+    }
+
+    @MainActor func testQuietSignalAndSilenceChangeTheMeterBeforeAndDuringRecording() {
+        let capture = FakeCapture()
+        let model = AppModel(engine: capture, preferences: MemoryPreferences(), runUpdates: false)
+        capture.emit(.connected)
+        for phase in [RecordingPhase.idle, .recording] {
+            model.phase = phase
+            capture.snapshot.audioLevel = 0.01
+            model.tick()
+            XCTAssertEqual(model.meterReading.segments, 6)
+            XCTAssertEqual(model.meterReading.caption, "Звук есть")
+            capture.snapshot.audioLevel = 0
+            model.tick()
+            XCTAssertEqual(model.meterReading.segments, 0)
+            XCTAssertEqual(model.meterReading.caption, "Проверьте звук")
+        }
+    }
+
+    @MainActor func testRecoveryScanDistinguishesUnavailableEmptyAndRecoverableFolder() async throws {
+        let model = AppModel(engine: FakeCapture(), preferences: MemoryPreferences(), runUpdates: false)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        model.settings.folderPath = folder.path
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        func scan() async {
+            model.scanRecovery()
+            let finished = expectation(description: "Recovery scan finished")
+            let observation = model.$scanningRecovery.first(where: { !$0 }).sink { _ in finished.fulfill() }
+            await fulfillment(of: [finished], timeout: 3)
+            observation.cancel()
+        }
+
+        await scan()
+        XCTAssertNotNil(model.recoveryScanError)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        await scan()
+        XCTAssertNil(model.recoveryScanError)
+        XCTAssertTrue(model.recoveries.isEmpty)
+        let journal = RecordingManifest(id: UUID(), created: Date(), partialName: "draft.mp4", finalName: "take.mp4",
+                                        includesAudio: true, width: 640, height: 360)
+        try Data([0]).write(to: folder.appendingPathComponent(journal.partialName))
+        try JSONEncoder().encode(journal).write(to: journal.journalURL(in: folder))
+        await scan()
+        XCTAssertEqual(model.recoveries.map(\.id), [journal.id])
+        XCTAssertNil(model.recoveryScanError)
     }
 
     @MainActor func testCameraFailureDuringCountdownCancelsDeferredStart() async {

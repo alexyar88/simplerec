@@ -1,6 +1,7 @@
 import XCTest
 import AVFoundation
 import AppKit
+import SwiftUI
 @testable import SimpleRecCore
 @testable import SimpleRec
 
@@ -206,6 +207,61 @@ final class UsabilityTests: XCTestCase {
         XCTAssertFalse(model.connecting)
         XCTAssertTrue(capture.connections.isEmpty)
         XCTAssertEqual(capture.starts, 0)
+    }
+
+    @MainActor func testHidingRehearsalPausesAtTheCurrentLine() {
+        let model = makeModel()
+        model.settings.script = "Текст для репетиции"
+        model.setMetrics(height: 1200, viewportHeight: 200, paragraphs: [0, 400, 800])
+        model.togglePrompter()
+        model.advancePrompter(by: 0.1)
+        let position = model.scrollOffset
+        XCTAssertGreaterThan(position, 0)
+        model.workspace.showPrompter.toggle()
+        model.advancePrompter(by: 1)
+        model.setPrompterVisible(true)
+        XCTAssertFalse(model.playing)
+        XCTAssertEqual(model.scrollOffset, position)
+        model.togglePrompter()
+        model.advancePrompter(by: 0.1)
+        XCTAssertGreaterThan(model.scrollOffset, position)
+    }
+
+    @MainActor func testFloatingWindowsShowRecordingOnlyAfterFirstFrame() throws {
+        let capture = FakeCapture(), model = makeModel(capture)
+        model.workspace.previewOpacity = 0.15
+        model.settings.script = "Текст для съёмки"
+
+        func indicatorPixels(_ kind: OverlayKind, width: CGFloat) throws -> (waiting: Int, recording: Int) {
+            let overlay = OverlayContent(model: model, kind: kind, onStart: { _ in },
+                                         onChange: { _, _ in }, onEnd: {})
+            // Render the SwiftUI badge separately. ImageRenderer substitutes colored
+            // placeholders for the native camera, text and mouse-interaction views.
+            let renderer = ImageRenderer(content: overlay.recordingIndicator.frame(width: width, height: 20))
+            renderer.scale = 1
+            let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+            var waiting = 0, recording = 0
+            for y in 0..<bitmap.pixelsHigh {
+                for x in 0..<bitmap.pixelsWide {
+                    guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                          color.alphaComponent > 0.8, color.redComponent > 0.7, color.blueComponent < 0.5 else { continue }
+                    if color.greenComponent > 0.6 { waiting += 1 }
+                    if color.greenComponent < 0.5 { recording += 1 }
+                }
+            }
+            return (waiting, recording)
+        }
+
+        for (kind, width) in [(OverlayKind.prompter, CGFloat(240)), (.preview, 79), (.preview, 27)] {
+            model.phase = .starting
+            let waiting = try indicatorPixels(kind, width: width)
+            XCTAssertGreaterThan(waiting.waiting, 0)
+            XCTAssertEqual(waiting.recording, 0)
+            capture.emit(.started("take.mp4"))
+            XCTAssertGreaterThan(try indicatorPixels(kind, width: width).recording, 0)
+            model.performPrimaryAction()
+            XCTAssertEqual(try indicatorPixels(kind, width: width).recording, 0)
+        }
     }
 
     @MainActor func testSavedVideoDoesNotMaskCurrentCameraStatusOrWarning() async {

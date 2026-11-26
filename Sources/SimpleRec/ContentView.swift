@@ -38,7 +38,6 @@ struct ContentView: View {
         .modifier(RecordingErrorAlert(model: model))
         .onChange(of: model.workspace.showPrompter) { _, _ in delegate.syncWindows() }
         .onChange(of: model.workspace.showPreview) { _, _ in delegate.syncWindows() }
-        .onChange(of: model.workspace.previewOpacity) { _, _ in delegate.syncWindows() }
         .onChange(of: model.workspace.prompterBackground) { _, _ in delegate.syncWindows() }
         .onChange(of: model.settings.recording.aspect) { _, _ in delegate.updatePreviewAspect() }
         .onChange(of: model.sheet) { _, _ in delegate.syncWindows() }
@@ -140,7 +139,7 @@ struct ContentView: View {
             }
             if model.connected {
                 HStack(spacing: 14) {
-                    AudioMeter(level: model.audioLevel, enabled: model.settings.recording.includeAudio)
+                    AudioMeter(reading: model.meterReading, enabled: model.settings.recording.includeAudio)
                     if !model.phase.busy {
                         Button("Выключить", action: model.disconnect)
                             .buttonStyle(.borderless).font(.caption).disabled(model.connecting)
@@ -243,6 +242,9 @@ struct ContentView: View {
                 }
                 Text(model.lastFile?.lastPathComponent ?? "").font(.caption).foregroundStyle(.secondary)
                     .lineLimit(1).truncationMode(.middle).help(model.lastFile?.path ?? "")
+                if let warning = model.savedAudioWarning {
+                    Text(warning).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 HStack(spacing: 16) {
                     Button(action: model.openRecording) { Label("Смотреть", systemImage: "play.circle") }
                     Button("В Finder", action: model.revealRecording)

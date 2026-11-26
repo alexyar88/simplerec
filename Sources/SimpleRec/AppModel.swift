@@ -44,7 +44,7 @@ final class AppModel: ObservableObject {
     var previewSession: AVCaptureSession? { engine.previewSession }
     @Published var outputSize = CGSize.zero
     @Published var sourceSize = CGSize.zero
-    @Published var audioLevel: Float = 0
+    @Published private(set) var meterReading = AudioMeterReading(level: 0)
     @Published var seconds: Double = 0
     @Published var bytes: Int64 = 0
     @Published var droppedFrames = 0
@@ -53,6 +53,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var savedFileMessage = "Видео сохранено"
     @Published private(set) var savedFileWasInterrupted = false
     @Published private(set) var savedFileDetails = ""
+    @Published private(set) var savedAudioWarning: String?
     @Published var notice = "Камера выключена"
     @Published var errorMessage: String?
     @Published var playing = false
@@ -61,6 +62,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var scriptFitsViewport = false
     @Published var recoveries: [RecoverableRecording] = []
     @Published private(set) var scanningRecovery = false
+    @Published private(set) var recoveryScanError: String?
     @Published var recoveringID: UUID?
     var textHeight: Double = 100
     var paragraphOffsets: [Double] = [0]
@@ -158,6 +160,7 @@ final class AppModel: ObservableObject {
         set {
             let previous = settings.workspace ?? WorkspaceSettings()
             let visibilityChanged = previous.showPrompter != newValue.showPrompter || previous.showPreview != newValue.showPreview
+            if previous.showPrompter && !newValue.showPrompter && phase == .idle { playing = false }
             settings.workspace = newValue
             if visibilityChanged { flushSettings() }
         }
@@ -357,7 +360,7 @@ final class AppModel: ObservableObject {
         intentionallyDisconnected = true
         connecting = false
         needsReconnect = false
-        engine.disconnect(); connected = false; audioLevel = 0; sourceSize = .zero; outputSize = .zero
+        engine.disconnect(); connected = false; meterReading = AudioMeterReading(level: 0); sourceSize = .zero; outputSize = .zero
         notice = "Камера выключена."
     }
     func toggleRecording() {
@@ -500,18 +503,23 @@ final class AppModel: ObservableObject {
     func scanRecovery(isPeriodic: Bool = false) {
         guard !phase.busy, !isPeriodic || folderScanTask == nil else { return }
         let target = folder, scanID = UUID()
-        if lastRecoveryFolder != target { recoveries = []; freeBytes = 0; lastRecoveryFolder = target }
+        if lastRecoveryFolder != target { recoveries = []; recoveryScanError = nil; freeBytes = 0; lastRecoveryFolder = target }
         folderScanID = scanID
         folderScanTask?.cancel()
         scanningRecovery = true
         folderScanTask = Task {
             let result = await Task.detached(priority: .utility) {
-                (RecordingRecovery.find(in: target), FileSpace.available(at: target))
+                Result { (try RecordingRecovery.scan(in: target), FileSpace.available(at: target)) }
             }.value
             guard !Task.isCancelled, folderScanID == scanID else { return }
             folderScanTask = nil; scanningRecovery = false
             guard folder == target, !phase.busy else { return }
-            recoveries = result.0; freeBytes = result.1
+            switch result {
+            case .success(let (items, space)):
+                recoveryScanError = nil; recoveries = items; freeBytes = space
+            case .failure(let error):
+                recoveryScanError = error.localizedDescription; recoveries = []; freeBytes = 0
+            }
         }
     }
     func recover(_ item: RecoverableRecording) {
@@ -527,11 +535,11 @@ final class AppModel: ObservableObject {
                     }
                 }
                 lastFile = result.url; fileName = result.url.lastPathComponent; bytes = result.bytes; seconds = result.duration
-                savedFileMessage = "Запись восстановлена"
+                savedFileMessage = result.audioProcessingWarning == nil ? "Запись восстановлена" : "Запись восстановлена с исходным звуком"
                 savedFileWasInterrupted = false
                 savedFileDetails = "\(Self.timeString(result.duration)) · \(Self.sizeString(result.bytes))"
                 if result.voiceProcessed { savedFileDetails += " · Звук выровнен" }
-                if let warning = result.audioProcessingWarning { errorMessage = warning }
+                savedAudioWarning = result.audioProcessingWarning
                 notice = connected ? "Камера готова к записи" : "Камера выключена"; scanRecovery()
             } catch { errorMessage = error.localizedDescription }
             recoveringID = nil
@@ -589,11 +597,11 @@ final class AppModel: ObservableObject {
             savedFileMessage = warning == nil ? "Видео сохранено" : "Сохранена часть записи"
             if warning == nil && result.audioProcessingWarning != nil { savedFileMessage = "Видео сохранено с исходным звуком" }
             savedFileWasInterrupted = warning != nil
+            savedAudioWarning = result.audioProcessingWarning
             savedFileDetails = "\(Self.timeString(result.duration)) · \(Self.sizeString(result.bytes))"
             if result.voiceProcessed { savedFileDetails += " · Звук выровнен" }
             notice = connected ? "Камера готова к записи" : "Камера выключена"
-            let messages = [warning, result.audioProcessingWarning].compactMap { $0 }
-            if !messages.isEmpty { errorMessage = messages.joined(separator: "\n") }
+            if let warning { errorMessage = warning }
             scanRecovery(); onSafeToQuit?(true)
         case .failed(let message):
             cancelPreparation()
@@ -607,7 +615,7 @@ final class AppModel: ObservableObject {
             onSafeToQuit?(false)
         }
     }
-    private func tick() {
+    func tick() {
         let now = CFAbsoluteTimeGetCurrent(), delta = min(0.1, now - lastTick); lastTick = now
         let snapshot = engine.readSnapshot()
         if !connecting && !intentionallyDisconnected && connected != snapshot.connected { connected = snapshot.connected }
@@ -615,7 +623,8 @@ final class AppModel: ObservableObject {
             revision = snapshot.revision
             outputSize = snapshot.outputSize; sourceSize = snapshot.sourceSize
         }
-        if abs(audioLevel - snapshot.audioLevel) > 0.015 { audioLevel = snapshot.audioLevel }
+        let reading = AudioMeterReading(level: snapshot.audioLevel)
+        if meterReading != reading { meterReading = reading }
         if phase == .recording {
             seconds = snapshot.seconds; bytes = snapshot.bytes
             droppedFrames = snapshot.droppedFrames; freeBytes = snapshot.freeBytes

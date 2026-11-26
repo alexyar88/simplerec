@@ -28,7 +28,7 @@ enum RecordingFinalization {
                 }
                 ready = temporary; info = processedInfo
             } catch {
-                warning = "Видео сохранено с исходным звуком. Не удалось выровнять громкость: \(error.localizedDescription)"
+                warning = "Не удалось выровнять громкость. \(error.localizedDescription)"
             }
         }
         try FileManager.default.moveItem(at: ready, to: destination)

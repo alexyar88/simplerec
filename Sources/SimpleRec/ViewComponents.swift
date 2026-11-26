@@ -18,14 +18,23 @@ struct CameraImage: View {
     }
 }
 
-/// Meter uses a decibel scale so an ordinary speaking voice is visible.
+struct AudioMeterReading: Equatable {
+    static let segmentCount = 16
+    let segments: Int
+    let caption: String
+
+    init(level: Float) {
+        let signal = level.isFinite ? min(1, max(0, level)) : 0
+        let fraction = (20 * log10(Double(max(signal, 0.001))) + 60) / 60
+        segments = signal <= 0.001 ? 0 : Int(ceil(min(1, fraction) * Double(Self.segmentCount)))
+        caption = signal > 0.9 ? "Слишком громко" : (signal < 0.005 ? "Проверьте звук" : "Звук есть")
+    }
+}
+
 struct AudioMeter: View {
-    let level: Float
+    let reading: AudioMeterReading
     let enabled: Bool
     var compact = false
-    private var signal: Float { level.isFinite ? min(1, max(0, level)) : 0 }
-    private var fraction: Double { min(1, max(0, (20 * log10(Double(max(signal, 0.001))) + 60) / 60)) }
-    private var caption: String { signal > 0.9 ? "Слишком громко" : (signal < 0.005 ? "Проверьте звук" : "Звук есть") }
     var body: some View {
         HStack(spacing: 7) {
             Image(systemName: enabled ? "mic" : "mic.slash")
@@ -33,22 +42,22 @@ struct AudioMeter: View {
             if enabled {
                 GeometryReader { geometry in
                     HStack(spacing: 2) {
-                        ForEach(0..<16, id: \.self) { index in
+                        ForEach(0..<AudioMeterReading.segmentCount, id: \.self) { index in
                             RoundedRectangle(cornerRadius: 1.5)
-                                .fill(Double(index) / 16 < fraction ? (index > 13 ? Color.orange : DeskStyle.success) : Color.white.opacity(0.10))
+                                .fill(index < reading.segments ? (index > 13 ? Color.orange : DeskStyle.success) : Color.white.opacity(0.10))
                                 .frame(width: max(1, (geometry.size.width - 30) / 16))
                         }
                     }
                 }.frame(minWidth: 45, maxWidth: 120).frame(height: 7)
             }
             if !compact || !enabled {
-                Text(enabled ? caption : "Без звука")
+                Text(enabled ? reading.caption : "Без звука")
                     .font(.caption).foregroundStyle(enabled ? Color.secondary : .orange)
                     .fixedSize()
             }
         }.help(enabled ? "Скажите несколько слов: индикатор должен двигаться. Оранжевый — слишком громко." : "Видео записывается без звука. Включить микрофон можно в настройках.")
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(enabled ? "Микрофон: \(caption)" : "Запись без звука")
+            .accessibilityLabel(enabled ? "Микрофон: \(reading.caption)" : "Запись без звука")
     }
 }
 

@@ -96,7 +96,7 @@ struct RecordingSettingsSheet: View {
                             model.connected ? model.disconnect() : model.connect()
                         }.disabled(model.connecting)
                         if model.connecting { ProgressView().controlSize(.small) }
-                        else if model.connected { AudioMeter(level: model.audioLevel, enabled: model.settings.recording.includeAudio) }
+                        else if model.connected { AudioMeter(reading: model.meterReading, enabled: model.settings.recording.includeAudio) }
                         HStack(spacing: 8) {
                             Button(action: model.rotateCamera) { Label("Повернуть", systemImage: "rotate.right") }
                                 .help("На 90° по часовой стрелке. Сейчас: \(model.settings.recording.rotation.rawValue)°")
@@ -235,7 +235,14 @@ struct RecoveryView: View {
                     Text("Если запись прервалась, можно сохранить готовые фрагменты. Последние секунды могут отсутствовать.")
                         .font(.callout).foregroundStyle(.secondary)
                     if model.recoveries.isEmpty {
-                        if model.scanningRecovery {
+                        if let error = model.recoveryScanError {
+                            Label("Не удалось проверить папку", systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(.orange)
+                            Text(model.folder.path).textSelection(.enabled)
+                            Text(error).font(.callout).foregroundStyle(.secondary)
+                            Button(model.scanningRecovery ? "Проверяем…" : "Проверить снова") { model.scanRecovery() }
+                                .disabled(model.scanningRecovery)
+                        } else if model.scanningRecovery {
                             HStack(spacing: 10) { ProgressView().controlSize(.small); Text("Проверяем папку…") }
                                 .padding(.vertical, 28)
                         } else {
@@ -259,12 +266,15 @@ struct RecoveryView: View {
                         }.padding(14).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
                     }
                     if let file = model.lastFile {
+                        if let warning = model.savedAudioWarning {
+                            Text("\(model.savedFileMessage). \(warning)").font(.callout)
+                        }
                         Button("Показать последнее сохранённое видео", action: model.revealRecording).help(file.lastPathComponent)
                     }
-                    Button("Открыть папку", action: model.revealFolder)
+                    if model.recoveryScanError == nil { Button("Открыть папку", action: model.revealFolder) }
                 }.padding(.horizontal, 24).padding(.bottom, 24)
             }
-        }.frame(width: 620, height: min(520, CGFloat(260 + model.recoveries.count * 86)))
+        }.frame(width: 620, height: model.recoveryScanError == nil ? min(520, CGFloat(260 + model.recoveries.count * 86)) : 420)
             .tint(DeskStyle.accent).interactiveDismissDisabled(model.recoveringID != nil)
             .onExitCommand { if model.recoveringID == nil { model.sheet = nil } }
             .modifier(RecordingErrorAlert(model: model, isSheet: true))

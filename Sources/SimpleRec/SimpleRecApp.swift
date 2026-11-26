@@ -175,7 +175,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         else { previewPanel?.orderOut(nil) }
         if model.workspace.showPrompter && visible { prompterPanel?.orderFront(nil) }
         else { prompterPanel?.orderOut(nil) }
-        previewPanel?.alphaValue = min(1, max(0.15, model.workspace.previewOpacity))
         prompterPanel?.hasShadow = model.workspace.prompterBackground > 0.05
     }
     func updatePreviewAspect() {
