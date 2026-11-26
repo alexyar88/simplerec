@@ -139,7 +139,7 @@ struct ContentView: View {
             }
             if model.connected {
                 HStack(spacing: 14) {
-                    AudioMeter(reading: model.meterReading, enabled: model.settings.recording.includeAudio)
+                    AudioMeter(meter: model.audioMeter, enabled: model.settings.recording.includeAudio)
                     if !model.phase.busy {
                         Button("Выключить", action: model.disconnect)
                             .buttonStyle(.borderless).font(.caption).disabled(model.connecting)

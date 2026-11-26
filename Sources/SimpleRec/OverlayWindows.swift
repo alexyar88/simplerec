@@ -65,7 +65,7 @@ struct OverlayContent: View {
                 // Preserve a hit surface even when the background looks fully transparent.
                 Color(red: 0.055, green: 0.06, blue: 0.07).opacity(max(0.001, model.workspace.prompterBackground))
                 if model.hasScript {
-                    TeleprompterView(model: model)
+                    TeleprompterView(model: model, position: model.prompterPosition)
                         .padding(.horizontal, 6).padding(.vertical, 14)
                         .mask {
                             if model.scriptFitsViewport { Rectangle() }

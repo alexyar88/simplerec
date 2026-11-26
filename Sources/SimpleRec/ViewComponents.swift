@@ -31,8 +31,17 @@ struct AudioMeterReading: Equatable {
     }
 }
 
+final class AudioMeterState: ObservableObject {
+    @Published private(set) var reading = AudioMeterReading(level: 0)
+
+    func update(level: Float) {
+        let next = AudioMeterReading(level: level)
+        if next != reading { reading = next }
+    }
+}
+
 struct AudioMeter: View {
-    let reading: AudioMeterReading
+    @ObservedObject var meter: AudioMeterState
     let enabled: Bool
     var compact = false
     var body: some View {
@@ -44,20 +53,20 @@ struct AudioMeter: View {
                     HStack(spacing: 2) {
                         ForEach(0..<AudioMeterReading.segmentCount, id: \.self) { index in
                             RoundedRectangle(cornerRadius: 1.5)
-                                .fill(index < reading.segments ? (index > 13 ? Color.orange : DeskStyle.success) : Color.white.opacity(0.10))
+                                .fill(index < meter.reading.segments ? (index > 13 ? Color.orange : DeskStyle.success) : Color.white.opacity(0.10))
                                 .frame(width: max(1, (geometry.size.width - 30) / 16))
                         }
                     }
                 }.frame(minWidth: 45, maxWidth: 120).frame(height: 7)
             }
             if !compact || !enabled {
-                Text(enabled ? reading.caption : "Без звука")
+                Text(enabled ? meter.reading.caption : "Без звука")
                     .font(.caption).foregroundStyle(enabled ? Color.secondary : .orange)
                     .fixedSize()
             }
         }.help(enabled ? "Скажите несколько слов: индикатор должен двигаться. Оранжевый — слишком громко." : "Видео записывается без звука. Включить микрофон можно в настройках.")
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(enabled ? "Микрофон: \(reading.caption)" : "Запись без звука")
+            .accessibilityLabel(enabled ? "Микрофон: \(meter.reading.caption)" : "Запись без звука")
     }
 }
 

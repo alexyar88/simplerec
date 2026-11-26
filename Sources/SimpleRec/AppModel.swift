@@ -26,6 +26,7 @@ final class AppModel: ObservableObject {
             if oldValue.microphoneID != settings.microphoneID || oldValue.recording.includeAudio != settings.recording.includeAudio {
                 deviceChanged()
             }
+            if oldValue.recording.includeAudio != settings.recording.includeAudio { updateTimer() }
         }
     }
     @Published var sheet: AppSheet?
@@ -34,18 +35,21 @@ final class AppModel: ObservableObject {
     @Published private(set) var wordCount = 0
     @Published private(set) var hasScript = false
     @Published var permissionHelp = false
-    @Published var phase: RecordingPhase = .idle
+    @Published var phase: RecordingPhase = .idle { didSet { updateTimer() } }
     @Published private(set) var audioProcessingProgress: Double?
     @Published var cameras: [CaptureDeviceChoice] = []
     @Published var microphones: [CaptureDeviceChoice] = []
     @Published var connecting = false
     @Published private(set) var connectionStatus = "Подключаем камеру…"
-    @Published var connected = false
+    @Published var connected = false { didSet { updateTimer() } }
     var previewSession: AVCaptureSession? { engine.previewSession }
     @Published var outputSize = CGSize.zero
     @Published var sourceSize = CGSize.zero
-    @Published private(set) var meterReading = AudioMeterReading(level: 0)
-    @Published var seconds: Double = 0
+    let audioMeter = AudioMeterState()
+    // Keep sample precision for the prompter's half-second lead-in.
+    var seconds: Double = 0 {
+        willSet { if Int(seconds) != Int(newValue) { objectWillChange.send() } }
+    }
     @Published var bytes: Int64 = 0
     @Published var droppedFrames = 0
     @Published var fileName = "Новая запись.mp4"
@@ -56,8 +60,20 @@ final class AppModel: ObservableObject {
     @Published private(set) var savedAudioWarning: String?
     @Published var notice = "Камера выключена"
     @Published var errorMessage: String?
-    @Published var playing = false
-    @Published var scrollOffset = 0.0
+    @Published var playing = false { didSet { updateTimer() } }
+    let prompterPosition = PrompterPosition()
+    var scrollOffset: Double {
+        get { prompterPosition.offset }
+        set {
+            let previous = prompterPosition.offset
+            guard previous != newValue else { return }
+            // Only the floating text needs each fractional step. The desk shows whole percentages.
+            if Int(scriptProgress * 100) != Int(progress(at: newValue) * 100) || (previous < 1) != (newValue < 1) {
+                objectWillChange.send()
+            }
+            prompterPosition.offset = newValue
+        }
+    }
     @Published var textFinished = false
     @Published private(set) var scriptFitsViewport = false
     @Published var recoveries: [RecoverableRecording] = []
@@ -76,7 +92,8 @@ final class AppModel: ObservableObject {
     private let countdownDelay: () async throws -> Void
     private var revision = -1
     private var timer: Timer?
-    private var lastTick = CFAbsoluteTimeGetCurrent()
+    private var updatesEnabled = false
+    private var lastTick = ProcessInfo.processInfo.systemUptime
     private var countdownTask: Task<Void, Never>?
     private var preparationID: UUID?
     private var connectionTask: Task<Void, Never>?
@@ -89,7 +106,6 @@ final class AppModel: ObservableObject {
     private var keyboardMonitor: Any?
     private var layoutKey = "default"
     private var scopedFolder: URL?
-    private var lastSizeCheck = CFAbsoluteTimeGetCurrent()
     private var needsReconnect = false
     @Published var freeBytes: Int64 = 0
 
@@ -145,11 +161,15 @@ final class AppModel: ObservableObject {
         refreshDevices()
         engine.updateOptions(settings.recording)
         if runUpdates {
-            let tick = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.tick() }
+            updatesEnabled = true
+            updateTimer()
+            let recoveryTimer = Timer(timeInterval: 10, repeats: true) { [weak self] timer in
+                MainActor.assumeIsolated {
+                    guard let self else { timer.invalidate(); return }
+                    self.scanRecovery(isPeriodic: true)
+                }
             }
-            RunLoop.main.add(tick, forMode: .common)
-            timer = tick
+            RunLoop.main.add(recoveryTimer, forMode: .common)
             installKeyboard()
             scanRecovery()
         }
@@ -199,10 +219,11 @@ final class AppModel: ObservableObject {
     }
     var scriptDuration: String { Self.timeString(Double(wordCount) / max(1, settings.speed) * 60) }
     var scriptSummary: String { "\(ScriptText.wordCountLabel(wordCount)) · ≈ \(scriptDuration)" }
-    var scriptProgress: Double {
+    var scriptProgress: Double { progress(at: scrollOffset) }
+    private func progress(at offset: Double) -> Double {
         guard hasScript, !scriptFitsViewport else { return 0 }
         if textFinished { return 1 }
-        return min(1, max(0, scrollOffset / max(1, textHeight - settings.layout.fontSize * 1.4)))
+        return min(1, max(0, offset / max(1, textHeight - settings.layout.fontSize * 1.4)))
     }
     var scriptPositionLabel: String {
         if scriptFitsViewport { return "Весь текст виден" }
@@ -249,7 +270,7 @@ final class AppModel: ObservableObject {
         if scriptFitsViewport { return "Весь текст виден" }
         if playing { return "Пауза текста" }
         if textFinished { return "Текст сначала" }
-        if scrollOffset > 1 { return "Продолжить текст" }
+        if scrollOffset >= 1 { return "Продолжить текст" }
         return phase == .recording ? "Прокрутка текста" : "Репетиция без записи"
     }
     func present(_ value: AppSheet) {
@@ -360,7 +381,7 @@ final class AppModel: ObservableObject {
         intentionallyDisconnected = true
         connecting = false
         needsReconnect = false
-        engine.disconnect(); connected = false; meterReading = AudioMeterReading(level: 0); sourceSize = .zero; outputSize = .zero
+        engine.disconnect(); connected = false; audioMeter.update(level: 0); sourceSize = .zero; outputSize = .zero
         notice = "Камера выключена."
     }
     func toggleRecording() {
@@ -615,22 +636,49 @@ final class AppModel: ObservableObject {
             onSafeToQuit?(false)
         }
     }
+    private func updateTimer() {
+        guard updatesEnabled else { return }
+        let interval: TimeInterval?
+        if playing || (connected && settings.recording.includeAudio) { interval = 1.0 / 30 }
+        else if connected || phase == .recording { interval = 1 }
+        else { interval = nil }
+        guard timer?.timeInterval != interval else { return }
+        timer?.invalidate()
+        timer = nil
+        guard let interval else { return }
+        lastTick = ProcessInfo.processInfo.systemUptime
+        let tick = Timer(timeInterval: interval, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self else { timer.invalidate(); return }
+                self.tick()
+            }
+        }
+        RunLoop.main.add(tick, forMode: .common)
+        timer = tick
+    }
+
     func tick() {
-        let now = CFAbsoluteTimeGetCurrent(), delta = min(0.1, now - lastTick); lastTick = now
+        let now = ProcessInfo.processInfo.systemUptime
+        let delta = min(0.1, now - lastTick)
+        lastTick = now
+        if connected || phase == .recording { updateCaptureMetrics() }
+        advancePrompter(by: delta)
+    }
+
+    private func updateCaptureMetrics() {
         let snapshot = engine.readSnapshot()
         if !connecting && !intentionallyDisconnected && connected != snapshot.connected { connected = snapshot.connected }
         if snapshot.revision != revision {
             revision = snapshot.revision
             outputSize = snapshot.outputSize; sourceSize = snapshot.sourceSize
         }
-        let reading = AudioMeterReading(level: snapshot.audioLevel)
-        if meterReading != reading { meterReading = reading }
+        audioMeter.update(level: settings.recording.includeAudio ? snapshot.audioLevel : 0)
         if phase == .recording {
-            seconds = snapshot.seconds; bytes = snapshot.bytes
-            droppedFrames = snapshot.droppedFrames; freeBytes = snapshot.freeBytes
+            seconds = snapshot.seconds
+            if bytes != snapshot.bytes { bytes = snapshot.bytes }
+            if droppedFrames != snapshot.droppedFrames { droppedFrames = snapshot.droppedFrames }
+            if freeBytes != snapshot.freeBytes { freeBytes = snapshot.freeBytes }
         }
-        advancePrompter(by: delta)
-        if now - lastSizeCheck > 10, !phase.busy { lastSizeCheck = now; scanRecovery(isPeriodic: true) }
     }
     func advancePrompter(by delta: Double) {
         guard playing else { return }

@@ -1,8 +1,13 @@
 import AppKit
 import SwiftUI
 
+final class PrompterPosition: ObservableObject {
+    @Published var offset = 0.0
+}
+
 struct TeleprompterView: NSViewRepresentable {
     @ObservedObject var model: AppModel
+    @ObservedObject var position: PrompterPosition
     func makeNSView(context: Context) -> PromptTextView {
         let view = PromptTextView()
         view.onScroll = { [weak model] in model?.manualScroll($0) }
@@ -12,7 +17,7 @@ struct TeleprompterView: NSViewRepresentable {
         return view
     }
     func updateNSView(_ view: PromptTextView, context: Context) {
-        view.configure(text: model.settings.script, size: model.settings.layout.fontSize, offset: model.scrollOffset)
+        view.configure(text: model.settings.script, size: model.settings.layout.fontSize, offset: position.offset)
     }
 }
 
@@ -64,8 +69,10 @@ final class PromptTextView: NSView {
             setAccessibilityValue(storage.string)
             refreshLayout()
         }
-        scrollOffset = offset
-        needsDisplay = true
+        if scrollOffset != offset {
+            scrollOffset = offset
+            needsDisplay = true
+        }
     }
     override func layout() {
         super.layout()

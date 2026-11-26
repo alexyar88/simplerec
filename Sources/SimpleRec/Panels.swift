@@ -96,7 +96,7 @@ struct RecordingSettingsSheet: View {
                             model.connected ? model.disconnect() : model.connect()
                         }.disabled(model.connecting)
                         if model.connecting { ProgressView().controlSize(.small) }
-                        else if model.connected { AudioMeter(reading: model.meterReading, enabled: model.settings.recording.includeAudio) }
+                        else if model.connected { AudioMeter(meter: model.audioMeter, enabled: model.settings.recording.includeAudio) }
                         HStack(spacing: 8) {
                             Button(action: model.rotateCamera) { Label("Повернуть", systemImage: "rotate.right") }
                                 .help("На 90° по часовой стрелке. Сейчас: \(model.settings.recording.rotation.rawValue)°")

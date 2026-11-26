@@ -52,13 +52,73 @@ final class ReliabilityTests: XCTestCase {
             model.phase = phase
             capture.snapshot.audioLevel = 0.01
             model.tick()
-            XCTAssertEqual(model.meterReading.segments, 6)
-            XCTAssertEqual(model.meterReading.caption, "Звук есть")
+            XCTAssertEqual(model.audioMeter.reading.segments, 6)
+            XCTAssertEqual(model.audioMeter.reading.caption, "Звук есть")
             capture.snapshot.audioLevel = 0
             model.tick()
-            XCTAssertEqual(model.meterReading.segments, 0)
-            XCTAssertEqual(model.meterReading.caption, "Проверьте звук")
+            XCTAssertEqual(model.audioMeter.reading.segments, 0)
+            XCTAssertEqual(model.audioMeter.reading.caption, "Проверьте звук")
         }
+    }
+
+    @MainActor func testRecordingPublishesOnlyVisibleCounterChanges() {
+        let capture = FakeCapture()
+        let model = AppModel(engine: capture, preferences: MemoryPreferences(), runUpdates: false)
+        capture.emit(.connected)
+        capture.emit(.started("take.mp4"))
+        model.tick()
+        var changes = 0
+        let observation = model.objectWillChange.sink { changes += 1 }
+        defer { observation.cancel() }
+
+        capture.snapshot.seconds = 0.6
+        capture.snapshot.audioLevel = 0.1
+        model.tick()
+        XCTAssertEqual(model.seconds, 0.6)
+        XCTAssertGreaterThan(model.audioMeter.reading.segments, 0)
+        XCTAssertEqual(changes, 0)
+
+        capture.snapshot.seconds = 1.04
+        model.tick()
+        XCTAssertEqual(changes, 1)
+        capture.snapshot.seconds = 1.2
+        capture.snapshot.bytes = 1234
+        capture.snapshot.droppedFrames = 2
+        capture.snapshot.freeBytes = 5678
+        model.tick()
+        XCTAssertEqual(model.bytes, 1234)
+        XCTAssertEqual(model.droppedFrames, 2)
+        XCTAssertEqual(model.freeBytes, 5678)
+        XCTAssertGreaterThan(changes, 1)
+        let published = changes
+        model.tick()
+        XCTAssertEqual(changes, published)
+    }
+
+    @MainActor func testPrompterMovesBeforeFirstFullSecondWithoutRefreshingDeskForEveryStep() {
+        let capture = FakeCapture()
+        let model = AppModel(engine: capture, preferences: MemoryPreferences(), runUpdates: false)
+        model.settings.script = String(repeating: "слово ", count: 1000)
+        model.setMetrics(height: 5000, viewportHeight: 300, paragraphs: [0])
+        capture.emit(.started("take.mp4"))
+        model.seconds = 0.5
+        model.advancePrompter(by: 0.1)
+        XCTAssertEqual(model.scrollOffset, 0)
+        model.seconds = 0.6
+        model.advancePrompter(by: 0.1)
+        XCTAssertGreaterThan(model.scrollOffset, 0)
+
+        model.scrollOffset = 5
+        var deskChanges = 0
+        var positionChanges = 0
+        let desk = model.objectWillChange.sink { deskChanges += 1 }
+        let text = model.prompterPosition.objectWillChange.sink { positionChanges += 1 }
+        defer { desk.cancel(); text.cancel() }
+        model.advancePrompter(by: 0.05)
+        XCTAssertEqual(positionChanges, 1)
+        XCTAssertEqual(deskChanges, 0)
+        model.scrollOffset = 200
+        XCTAssertEqual(deskChanges, 1)
     }
 
     @MainActor func testRecoveryScanDistinguishesUnavailableEmptyAndRecoverableFolder() async throws {
