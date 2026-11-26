@@ -126,7 +126,7 @@ struct ContentView: View {
                                 .help("Разрешение готового MP4. Поворот и приближение — в настройках.")
                         }
                     }
-                    Picker("Формат видео", selection: $model.settings.recording.aspect) {
+                    Picker("Формат видео", selection: Binding(get: { model.settings.recording.aspect }, set: model.selectAspect)) {
                         Text("Вертикально · 9:16").tag(VideoAspect.portrait)
                         Text("Горизонтально · 16:9").tag(VideoAspect.landscape)
                     }.pickerStyle(.segmented).labelsHidden().disabled(model.connecting)

@@ -8,6 +8,15 @@ struct CameraImage: View {
             if model.connected, let session = model.previewSession {
                 NativeCameraPreview(session: session, sourceSize: model.sourceSize,
                                     options: model.settings.recording)
+                    .overlay {
+                        if model.workspace.showPreviewGrid {
+                            RuleOfThirdsGrid()
+                                .stroke(.white.opacity(0.4), lineWidth: 1)
+                                .background { RuleOfThirdsGrid().stroke(.black.opacity(0.22), lineWidth: 2) }
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
                     .aspectRatio(model.settings.recording.aspect.ratio, contentMode: .fit)
             } else {
                 Image(systemName: model.connecting ? "video" : "video.slash")
@@ -15,6 +24,21 @@ struct CameraImage: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }.accessibilityLabel(model.connected ? "Превью камеры" : "Камера выключена")
+    }
+}
+
+struct RuleOfThirdsGrid: Shape {
+    func path(in rect: CGRect) -> Path {
+        Path { path in
+            for index in 1...2 {
+                let x = rect.minX + rect.width * CGFloat(index) / 3
+                let y = rect.minY + rect.height * CGFloat(index) / 3
+                path.move(to: CGPoint(x: x, y: rect.minY))
+                path.addLine(to: CGPoint(x: x, y: rect.maxY))
+                path.move(to: CGPoint(x: rect.minX, y: y))
+                path.addLine(to: CGPoint(x: rect.maxX, y: y))
+            }
+        }
     }
 }
 

@@ -13,7 +13,7 @@ final class MemoryPreferences: UserDefaults {
 
 final class FakeCapture: CaptureDriving {
     @MainActor var onEvent: ((CaptureEvent) -> Void)?
-    var previewSession: AVCaptureSession? { nil }
+    var previewSession: AVCaptureSession?
     var availableCameras = [CaptureDeviceChoice(id: "camera-a", name: "Camera A"), .init(id: "camera-b", name: "Camera B")]
     var availableMicrophones = [CaptureDeviceChoice(id: "mic-a", name: "Microphone")]
     var connections: [String] = []
@@ -138,13 +138,13 @@ final class UsabilityTests: XCTestCase {
         let capture = FakeCapture(), model = makeModel(capture)
         capture.snapshot.sourceSize = CGSize(width: 1920, height: 1080)
         capture.emit(.connected)
-        model.settings.recording.aspect = .landscape
+        model.selectAspect(.landscape)
         for quality in VideoQuality.allCases {
             model.settings.recording.quality = quality
             XCTAssertEqual(model.recordingResolution, CGSize(width: 1920, height: 1080))
             XCTAssertTrue(model.recordingResolutionLabel.contains("1080p"))
         }
-        model.settings.recording.aspect = .portrait
+        model.selectAspect(.portrait)
         XCTAssertEqual(model.recordingResolution, CGSize(width: 594, height: 1056))
         XCTAssertFalse(model.recordingResolutionLabel.contains("1080p"), "A cropped frame must not be labelled Full HD")
         model.rotateCamera()
@@ -571,11 +571,16 @@ final class UsabilityTests: XCTestCase {
         model.settings.recording.cropY = 0.8
         model.settings.recording.zoom = 1.6
         let vertical = CameraSettings(model.settings.recording)
-        XCTAssertEqual(model.settings.cameraProfiles?["camera-a"], vertical)
+        model.selectAspect(.landscape)
+        XCTAssertEqual(CameraSettings(model.settings.recording), CameraSettings())
+        model.settings.recording.cropY = 0.3
+        let horizontalA = CameraSettings(model.settings.recording)
+        model.selectAspect(.portrait)
+        XCTAssertEqual(CameraSettings(model.settings.recording), vertical)
 
         model.selectCamera("camera-b")
         XCTAssertEqual(CameraSettings(model.settings.recording), CameraSettings(), "A new camera must not inherit the other's rotation or crop")
-        model.settings.recording.aspect = .landscape
+        model.selectAspect(.landscape)
         model.settings.recording.cropX = 0.7
         let horizontal = CameraSettings(model.settings.recording)
         model.settings.recording.quality = .detailed
@@ -593,11 +598,106 @@ final class UsabilityTests: XCTestCase {
         model.flushSettings()
 
         let restored = makeModel(preferences: preferences)
+        XCTAssertEqual(restored.settings.recording.aspect, .portrait)
         XCTAssertEqual(CameraSettings(restored.settings.recording), vertical)
+        restored.selectAspect(.landscape)
+        XCTAssertEqual(CameraSettings(restored.settings.recording), horizontalA)
+        XCTAssertEqual(restored.settings.recording.quality, .detailed)
+        XCTAssertFalse(restored.settings.recording.includeAudio)
         restored.selectCamera("camera-b")
+        XCTAssertEqual(restored.settings.recording.aspect, .landscape)
         XCTAssertEqual(CameraSettings(restored.settings.recording), horizontal)
+        restored.selectAspect(.portrait)
+        XCTAssertEqual(CameraSettings(restored.settings.recording), CameraSettings())
         restored.selectCamera("camera-a")
+        XCTAssertEqual(restored.settings.recording.aspect, .landscape)
+        XCTAssertEqual(CameraSettings(restored.settings.recording), horizontalA)
+        restored.selectAspect(.portrait)
         XCTAssertEqual(CameraSettings(restored.settings.recording), vertical)
+    }
+
+    @MainActor func testFlatCameraProfilesMigrateToEachCamerasSavedAspect() async {
+        let preferences = MemoryPreferences()
+        let json = """
+        {"cameraID":"camera-a","cameraProfiles":{
+          "camera-a":{"aspect":"landscape","rotation":180,"mirrored":false,"zoom":1.4,"cropX":0.2,"cropY":0.7},
+          "camera-b":{"aspect":"portrait","rotation":90,"mirrored":true,"zoom":1.2,"cropX":0.4,"cropY":0.8}
+        },"workspace":{"showPreview":false}}
+        """
+        preferences.set(Data(json.utf8), forKey: "settings.v1")
+        let model = makeModel(preferences: preferences)
+        XCTAssertEqual(model.settings.recording.aspect, .landscape)
+        XCTAssertEqual(model.settings.recording.rotation, .halfTurn)
+        XCTAssertEqual(model.settings.recording.zoom, 1.4)
+        XCTAssertEqual(model.settings.recording.cropX, 0.2)
+        XCTAssertEqual(model.settings.recording.cropY, 0.7)
+        model.selectAspect(.portrait)
+        XCTAssertEqual(CameraSettings(model.settings.recording), CameraSettings())
+        model.flushSettings()
+
+        let restored = makeModel(preferences: preferences)
+        restored.selectCamera("camera-b")
+        XCTAssertEqual(restored.settings.recording.aspect, .portrait)
+        XCTAssertEqual(restored.settings.recording.rotation, .clockwise90)
+        XCTAssertTrue(restored.settings.recording.mirrorOutput)
+        XCTAssertEqual(restored.settings.recording.zoom, 1.2)
+        restored.selectAspect(.landscape)
+        XCTAssertEqual(CameraSettings(restored.settings.recording), CameraSettings())
+        restored.selectCamera("camera-a")
+        XCTAssertEqual(restored.settings.recording.aspect, .portrait)
+        restored.selectAspect(.landscape)
+        XCTAssertEqual(restored.settings.recording.rotation, .halfTurn)
+    }
+
+    @MainActor func testPreviewGridDefaultsOnAndPersistsAcrossCamerasAndLaunches() async {
+        let capture = FakeCapture(), preferences = MemoryPreferences()
+        preferences.set(Data(#"{"workspace":{"showPreview":false}}"#.utf8), forKey: "settings.v1")
+        let model = makeModel(capture, preferences: preferences)
+        XCTAssertTrue(model.workspace.showPreviewGrid)
+        let updates = capture.updatedOptions.count
+        model.workspace.showPreviewGrid = false
+        XCTAssertEqual(capture.updatedOptions.count, updates)
+        model.selectAspect(.landscape)
+        model.selectCamera("camera-b")
+        XCTAssertFalse(model.workspace.showPreviewGrid)
+        model.flushSettings()
+        XCTAssertFalse(makeModel(preferences: preferences).workspace.showPreviewGrid)
+    }
+
+    @MainActor func testPreviewGridLinesStayInsideFittedImage() async throws {
+        let capture = FakeCapture(), model = makeModel(capture)
+        capture.previewSession = AVCaptureSession()
+        capture.emit(.connected)
+        let preview = CameraImage(model: model).frame(width: 192, height: 192).background(.black)
+
+        func render(grid: Bool) throws -> NSBitmapImageRep {
+            model.workspace.showPreviewGrid = grid
+            let renderer = ImageRenderer(content: preview)
+            renderer.scale = 2
+            return NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+        }
+
+        for aspect in VideoAspect.allCases {
+            model.selectAspect(aspect)
+            let plain = try render(grid: false)
+            let grid = try render(grid: true)
+            // At 2× scale the 16:9 image occupies 384×216 px, centered in a 384 px square.
+            let frame = aspect == .landscape ? CGRect(x: 0, y: 84, width: 384, height: 216)
+                                             : CGRect(x: 84, y: 0, width: 216, height: 384)
+            func colorChanged(x: CGFloat, y: CGFloat) -> Bool {
+                grid.colorAt(x: Int(x), y: Int(y)) != plain.colorAt(x: Int(x), y: Int(y))
+            }
+            for third in [CGFloat(1) / 3, CGFloat(2) / 3] {
+                XCTAssertTrue(colorChanged(x: frame.minX + frame.width * third, y: frame.midY))
+                XCTAssertTrue(colorChanged(x: frame.midX, y: frame.minY + frame.height * third))
+                if aspect == .landscape {
+                    XCTAssertFalse(colorChanged(x: frame.width * third, y: 10))
+                } else {
+                    XCTAssertFalse(colorChanged(x: 10, y: frame.height * third))
+                }
+            }
+            XCTAssertFalse(colorChanged(x: frame.midX, y: frame.midY))
+        }
     }
 
     @MainActor func testLegacyMirroringMigratesToVisibleImageOnlyOnce() async throws {
@@ -617,7 +717,6 @@ final class UsabilityTests: XCTestCase {
             XCTAssertEqual(model.settings.recording.zoom, 1.4)
             XCTAssertEqual(model.settings.script, legacy.script)
             XCTAssertNil(model.settings.mirrorPreview)
-            XCTAssertEqual(model.settings.cameraProfiles?["camera-a"]?.mirrored, mirrored)
             model.mirrorCamera()
             model.flushSettings()
             let restored = makeModel(preferences: preferences)
@@ -646,6 +745,9 @@ final class UsabilityTests: XCTestCase {
         let capture = FakeCapture(), model = makeModel(capture)
         model.rotateCamera(); model.mirrorCamera()
         let expected = model.settings.recording
+        model.selectAspect(.landscape)
+        model.selectAspect(.portrait)
+        XCTAssertEqual(capture.updatedOptions.last, expected)
         model.selectCamera("camera-b")
         capture.emit(.connected)
         model.selectCamera("camera-a")
@@ -663,7 +765,7 @@ final class UsabilityTests: XCTestCase {
         await fulfillment(of: [started], timeout: 5)
         XCTAssertEqual(capture.startedOptions, expected)
         capture.emit(.started("mirror.mp4"))
-        model.mirrorCamera(); model.rotateCamera(); model.selectCamera("camera-b")
+        model.mirrorCamera(); model.rotateCamera(); model.selectCamera("camera-b"); model.selectAspect(.landscape)
         XCTAssertEqual(model.settings.cameraID, "camera-a")
         XCTAssertEqual(model.settings.recording, expected)
         XCTAssertEqual(capture.stops, 0)

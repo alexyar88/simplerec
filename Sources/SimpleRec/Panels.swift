@@ -114,6 +114,7 @@ struct RecordingSettingsSheet: View {
                     if model.cameras.isEmpty { Text("Нет подключённой камеры").tag("") }
                     ForEach(model.cameras) { Text($0.name).tag($0.id) }
                 }.disabled(model.connecting)
+                Toggle("Сетка третей в превью", isOn: $model.workspace.showPreviewGrid)
                 Toggle("Записывать звук", isOn: $model.settings.recording.includeAudio).disabled(model.connecting)
                 if model.settings.recording.includeAudio {
                     Picker("Микрофон", selection: $model.settings.microphoneID) {
@@ -141,7 +142,7 @@ struct RecordingSettingsSheet: View {
                                 Text("\(Int(size.width)) × \(Int(size.height))").font(.caption).foregroundStyle(.secondary)
                             }
                         }
-                        Text("Поворот, отражение и кадрирование запоминаются для каждой камеры.")
+                        Text("Для каждой камеры поворот, отражение, сдвиг и приближение сохраняются отдельно в форматах 9:16 и 16:9.")
                             .font(.caption).foregroundStyle(.secondary)
                     }.padding(.vertical, 10)
                 }

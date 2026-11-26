@@ -302,14 +302,21 @@ final class AppModel: ObservableObject {
         guard !phase.busy else { return }
         settings.recording.mirrorOutput.toggle()
     }
+    func selectAspect(_ aspect: VideoAspect) {
+        guard !phase.busy, aspect != settings.recording.aspect else { return }
+        let profile = settings.cameraProfiles?[settings.cameraID] ?? CameraProfile()
+        var options = settings.recording
+        profile.apply(aspect, to: &options)
+        settings.recording = options
+    }
     func selectCamera(_ id: String) {
         guard !phase.busy, id != settings.cameraID else { return }
         var updated = settings
         updated.rememberCurrentCamera()
         let profile = updated.cameraProfiles?[id]
-            ?? CameraSettings(updated.cameraID.isEmpty ? updated.recording : RecordingOptions())
+            ?? CameraProfile(updated.cameraID.isEmpty ? updated.recording : RecordingOptions())
         updated.cameraID = id
-        profile.apply(to: &updated.recording)
+        profile.apply(profile.selectedAspect, to: &updated.recording)
         updated.rememberCurrentCamera()
         settings = updated
         deviceChanged()

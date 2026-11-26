@@ -62,7 +62,7 @@ struct AppSettings: Codable {
     var countdown = 3
     // Read only during migration from versions with separate preview/file mirroring.
     var mirrorPreview: Bool?
-    var cameraProfiles: [String: CameraSettings]?
+    var cameraProfiles: [String: CameraProfile]?
     var layout = ReadingLayout()
     var layouts: [String: ReadingLayout] = [:]
     // Optional so versions 1.0–1.1 migrate without losing scripts or recording settings.
@@ -87,7 +87,7 @@ struct AppSettings: Codable {
         countdown = values.value(.countdown, default: countdown)
         if ![0, 3, 5, 10].contains(countdown) { countdown = 3 }
         mirrorPreview = try? values.decode(Bool.self, forKey: .mirrorPreview)
-        cameraProfiles = try? values.decode([String: CameraSettings].self, forKey: .cameraProfiles)
+        cameraProfiles = try? values.decode([String: CameraProfile].self, forKey: .cameraProfiles)
         layout = values.value(.layout, default: layout)
         layouts = values.value(.layouts, default: layouts)
         workspace = try? values.decode(WorkspaceSettings.self, forKey: .workspace)
@@ -99,7 +99,7 @@ struct AppSettings: Codable {
             if let mirrorPreview { recording.mirrorOutput = mirrorPreview }
             cameraProfiles = [:]
         } else if let profile = cameraProfiles?[cameraID] {
-            profile.apply(to: &recording)
+            profile.apply(profile.selectedAspect, to: &recording)
         }
         mirrorPreview = nil
         rememberCurrentCamera()
@@ -107,7 +107,49 @@ struct AppSettings: Codable {
 
     mutating func rememberCurrentCamera() {
         guard !cameraID.isEmpty else { return }
-        cameraProfiles?[cameraID] = CameraSettings(recording)
+        cameraProfiles?[cameraID, default: CameraProfile()].remember(recording)
+    }
+}
+
+struct CameraProfile: Codable {
+    private(set) var selectedAspect = RecordingOptions().aspect
+    private var portrait = CameraSettings()
+    private var landscape = CameraSettings()
+
+    init(_ options: RecordingOptions = RecordingOptions()) { remember(options) }
+
+    private enum CodingKeys: String, CodingKey { case selectedAspect = "aspect", portrait, landscape }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        selectedAspect = values.value(.selectedAspect, default: selectedAspect)
+        if values.contains(.portrait) || values.contains(.landscape) {
+            portrait = values.value(.portrait, default: portrait)
+            landscape = values.value(.landscape, default: landscape)
+        } else {
+            // Older profiles stored a single image together with its output aspect.
+            self[selectedAspect] = try CameraSettings(from: decoder)
+        }
+    }
+
+    private subscript(aspect: VideoAspect) -> CameraSettings {
+        get { aspect == .portrait ? portrait : landscape }
+        set {
+            switch aspect {
+            case .portrait: portrait = newValue
+            case .landscape: landscape = newValue
+            }
+        }
+    }
+
+    mutating func remember(_ options: RecordingOptions) {
+        selectedAspect = options.aspect
+        self[selectedAspect] = CameraSettings(options)
+    }
+
+    func apply(_ aspect: VideoAspect, to options: inout RecordingOptions) {
+        options.aspect = aspect
+        self[aspect].apply(to: &options)
     }
 }
 
@@ -115,18 +157,17 @@ struct AppSettings: Codable {
 struct CameraSettings: Codable, Equatable {
     var rotation: CameraRotation
     var mirrored: Bool
-    var aspect: VideoAspect
     var cropX: Double
     var cropY: Double
     var zoom: Double
 
     init(_ options: RecordingOptions = RecordingOptions()) {
-        rotation = options.rotation; mirrored = options.mirrorOutput; aspect = options.aspect
+        rotation = options.rotation; mirrored = options.mirrorOutput
         cropX = options.cropX; cropY = options.cropY; zoom = options.zoom
     }
 
     func apply(to options: inout RecordingOptions) {
-        options.rotation = rotation; options.mirrorOutput = mirrored; options.aspect = aspect
+        options.rotation = rotation; options.mirrorOutput = mirrored
         options.cropX = cropX.clamped(to: 0...1); options.cropY = cropY.clamped(to: 0...1); options.zoom = zoom.clamped(to: 1...2)
     }
 }
@@ -143,6 +184,7 @@ struct SavedWindowFrame: Codable, Equatable {
 struct WorkspaceSettings: Codable, Equatable {
     var showPrompter = true
     var showPreview = true
+    var showPreviewGrid = true
     var prompterBackground = 0.88
     var previewOpacity = 1.0
     var prompterFrame: SavedWindowFrame?
@@ -151,13 +193,14 @@ struct WorkspaceSettings: Codable, Equatable {
 
     init() {}
     private enum CodingKeys: String, CodingKey {
-        case showPrompter, showPreview, prompterBackground, previewOpacity, prompterFrame, previewFrame, controlsFrame
+        case showPrompter, showPreview, showPreviewGrid, prompterBackground, previewOpacity, prompterFrame, previewFrame, controlsFrame
     }
     init(from decoder: Decoder) throws {
         self.init()
         let values = try decoder.container(keyedBy: CodingKeys.self)
         showPrompter = values.value(.showPrompter, default: showPrompter)
         showPreview = values.value(.showPreview, default: showPreview)
+        showPreviewGrid = values.value(.showPreviewGrid, default: showPreviewGrid)
         prompterBackground = values.value(.prompterBackground, default: prompterBackground).clamped(to: 0...1)
         previewOpacity = values.value(.previewOpacity, default: previewOpacity).clamped(to: 0.15...1)
         prompterFrame = try? values.decode(SavedWindowFrame.self, forKey: .prompterFrame)
