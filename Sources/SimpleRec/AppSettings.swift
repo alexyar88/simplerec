@@ -58,6 +58,7 @@ struct AppSettings: Codable {
     var microphoneID = ""
     var folderPath = ""
     var folderBookmark: Data?
+    var autoScroll = true
     var speed = 130.0
     var countdown = 3
     // Read only during migration from versions with separate preview/file mirroring.
@@ -70,7 +71,7 @@ struct AppSettings: Codable {
 
     init() {}
     private enum CodingKeys: String, CodingKey {
-        case script, recording, cameraID, microphoneID, folderPath, folderBookmark, speed, countdown
+        case script, recording, cameraID, microphoneID, folderPath, folderBookmark, autoScroll, speed, countdown
         case mirrorPreview, cameraProfiles, layout, layouts, workspace
     }
     init(from decoder: Decoder) throws {
@@ -83,6 +84,7 @@ struct AppSettings: Codable {
         microphoneID = values.value(.microphoneID, default: microphoneID)
         folderPath = values.value(.folderPath, default: folderPath)
         folderBookmark = try? values.decode(Data.self, forKey: .folderBookmark)
+        autoScroll = values.value(.autoScroll, default: autoScroll)
         speed = values.value(.speed, default: speed).clamped(to: 40...260)
         countdown = values.value(.countdown, default: countdown)
         if ![0, 3, 5, 10].contains(countdown) { countdown = 3 }

@@ -180,12 +180,18 @@ struct ContentView: View {
                     }
                 }
                 HStack(spacing: 8) {
-                    Button(action: model.togglePrompter) {
-                        Label(model.prompterTitle,
-                              systemImage: model.scriptFitsViewport ? "checkmark" : (model.playing ? "pause.fill" : "play.fill"))
-                            .frame(maxWidth: .infinity)
-                    }.disabled(!model.canScrollPrompter)
-                        .help(model.scriptFitsViewport ? "Текст помещается целиком и останется неподвижным." : "Прокрутка и пауза текста · Пробел")
+                    if model.settings.autoScroll || model.scriptFitsViewport {
+                        Button(action: model.togglePrompter) {
+                            Label(model.prompterTitle,
+                                  systemImage: model.scriptFitsViewport ? "checkmark" : (model.playing ? "pause.fill" : "play.fill"))
+                                .frame(maxWidth: .infinity)
+                        }.disabled(!model.canPlayPrompter)
+                            .help(model.scriptFitsViewport ? "Текст помещается целиком и останется неподвижным." : "Прокрутка и пауза текста · Пробел")
+                    } else {
+                        Text("Листайте колёсиком, трекпадом или ↑ ↓")
+                            .font(.callout).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                     Button(action: model.resetPrompter) { Image(systemName: "backward.end.fill").frame(width: 24) }
                         .disabled(!model.canControlPrompter || model.scrollOffset < 1)
                         .accessibilityLabel("Вернуть текст в начало")
@@ -193,12 +199,16 @@ struct ContentView: View {
                 }.controlSize(.large)
                 if !model.scriptFitsViewport {
                     HStack(spacing: 10) {
-                        Text("Темп").foregroundStyle(.secondary)
+                        Toggle("Автопрокрутка", isOn: $model.settings.autoScroll)
+                            .toggleStyle(.switch).controlSize(.small).fixedSize()
+                            .help("Выключите, чтобы начать запись с выбранной строки и листать вручную.")
                         Slider(value: Binding(get: { model.settings.speed }, set: { model.settings.speed = ($0 / 5).rounded() * 5 }), in: 40...260)
                             .controlSize(.small)
+                            .disabled(!model.settings.autoScroll)
                             .accessibilityLabel("Темп суфлёра, слов в минуту")
                             .accessibilityValue("\(Int(model.settings.speed))")
                         Text("\(Int(model.settings.speed)) слов/мин").monospacedDigit().frame(width: 82, alignment: .trailing)
+                            .disabled(!model.settings.autoScroll)
                     }.font(.caption)
                 }
             } else {

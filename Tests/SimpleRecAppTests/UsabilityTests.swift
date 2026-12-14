@@ -63,6 +63,47 @@ final class UsabilityTests: XCTestCase {
         XCTAssertEqual(capture.stops, 0)
     }
 
+    @MainActor func testManualScrollingPreservesPositionAcrossRecording() async {
+        let capture = FakeCapture(), preferences = MemoryPreferences()
+        let model = makeModel(capture, preferences: preferences)
+        model.settings.script = "Первый абзац.\nВторой абзац."
+        model.setMetrics(height: 600, viewportHeight: 200, paragraphs: [0, 300])
+        model.togglePrompter()
+        XCTAssertTrue(model.playing)
+        model.settings.autoScroll = false
+        XCTAssertFalse(model.playing)
+        model.manualScroll(120)
+        model.settings.countdown = 0
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        model.settings.folderPath = folder.path
+        defer { try? FileManager.default.removeItem(at: folder) }
+        capture.emit(.connected)
+        let started = expectation(description: "Recording started")
+        capture.onStart = { started.fulfill() }
+        model.performPrimaryAction()
+        await fulfillment(of: [started], timeout: 5)
+        capture.emit(.started("manual.mp4"))
+        XCTAssertFalse(model.playing)
+        model.togglePrompter()
+        model.advancePrompter(by: 1)
+        XCTAssertEqual(model.scrollOffset, 120)
+        model.rewindParagraph(forward: true)
+        XCTAssertEqual(model.scrollOffset, 300)
+        model.manualScroll(-50)
+        model.advancePrompter(by: 1)
+        XCTAssertEqual(model.scrollOffset, 250)
+        XCTAssertEqual(model.status, "Идёт запись")
+        let file = folder.appendingPathComponent("manual.mp4")
+        capture.emit(.saved(RecordingResult(url: file, duration: 10, bytes: 1000, size: .zero), warning: nil))
+        XCTAssertEqual(model.scrollOffset, 250)
+        model.flushSettings()
+        XCTAssertFalse(makeModel(preferences: preferences).settings.autoScroll)
+        model.settings.autoScroll = true
+        model.togglePrompter()
+        model.advancePrompter(by: 1)
+        XCTAssertGreaterThan(model.scrollOffset, 250)
+    }
+
     @MainActor func testEnlargingWindowStopsScrollingAndShowsWholeTextWithoutStoppingVideo() async {
         let capture = FakeCapture(), model = makeModel(capture)
         model.settings.script = "Первый абзац.\nВторой абзац."

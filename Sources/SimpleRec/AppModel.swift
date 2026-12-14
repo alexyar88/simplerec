@@ -20,6 +20,7 @@ final class AppModel: ObservableObject {
         didSet {
             if oldValue.recording != settings.recording { settings.rememberCurrentCamera() }
             scheduleSave()
+            if oldValue.autoScroll && !settings.autoScroll { playing = false; textFinished = false }
             if oldValue.recording != settings.recording, !phase.busy { engine.updateOptions(settings.recording) }
             if oldValue.script != settings.script || oldValue.layout.fontSize != settings.layout.fontSize { scriptFitsViewport = false }
             if oldValue.script != settings.script { updateScriptMetrics(); resetPrompter() }
@@ -195,7 +196,7 @@ final class AppModel: ObservableObject {
         case .countdown(let n): return "Начало через \(n)…"
         case .starting: return settings.recording.includeAudio ? "Ожидание камеры и микрофона…" : "Ожидание первого кадра…"
         case .recording:
-            if !workspace.showPrompter || !hasScript || scriptFitsViewport { return "Идёт запись" }
+            if !workspace.showPrompter || !hasScript || scriptFitsViewport || !settings.autoScroll { return "Идёт запись" }
             if textFinished { return "Текст закончился · запись идёт" }
             return playing ? "Идёт запись" : "Текст на паузе · запись идёт"
         case .finishing:
@@ -227,6 +228,7 @@ final class AppModel: ObservableObject {
     }
     var scriptPositionLabel: String {
         if scriptFitsViewport { return "Весь текст виден" }
+        if !settings.autoScroll { return "Вручную · \(Int(scriptProgress * 100))%" }
         if textFinished { return "Текст прочитан" }
         if scrollOffset < 1 && !playing { return "В начале" }
         return "\(playing ? "Прокрутка" : "Пауза") · \(Int(scriptProgress * 100))%"
@@ -243,12 +245,14 @@ final class AppModel: ObservableObject {
             if !connected { return "Сначала проверьте кадр и звук." }
             let start = settings.countdown == 0 ? "Без отсчёта" : "Отсчёт \(settings.countdown) с"
             guard workspace.showPrompter && hasScript else { return "\(start) · запись без суфлёра" }
+            if !settings.autoScroll && !scriptFitsViewport { return "\(start) · текст останется на месте" }
             return scriptFitsViewport ? "\(start) · текст останется неподвижным" : "\(start) · текст начнётся с начала"
         case .preparing: return "Проверяем, что видео можно сохранить."
         case .countdown: return "Приготовьтесь. Esc — отменить."
         case .starting: return "Запись начнётся с первого кадра."
         case .recording:
             guard workspace.showPrompter && hasScript else { return "Нажмите «Стоп и сохранить», когда закончите." }
+            if !settings.autoScroll && !scriptFitsViewport { return "Листайте текст колёсиком или трекпадом." }
             return scriptFitsViewport ? "Весь текст виден — прокрутка не нужна." : "Пауза текста не останавливает видео."
         case .finishing: return audioProcessingProgress == nil ? "Дождитесь сообщения о сохранении." : "Выравниваем громкость голоса. Дождитесь готового файла."
         }
@@ -266,8 +270,10 @@ final class AppModel: ObservableObject {
     var primaryDisabled: Bool { connecting || phase == .preparing || phase == .finishing || recoveringID != nil }
     var canControlPrompter: Bool { hasScript && sheet == nil && recoveringID == nil && (phase == .idle || phase == .recording) }
     var canScrollPrompter: Bool { canControlPrompter && !scriptFitsViewport }
+    var canPlayPrompter: Bool { settings.autoScroll && canScrollPrompter }
     var prompterTitle: String {
         if scriptFitsViewport { return "Весь текст виден" }
+        if !settings.autoScroll { return "Автопрокрутка выключена" }
         if playing { return "Пауза текста" }
         if textFinished { return "Текст сначала" }
         if scrollOffset >= 1 { return "Продолжить текст" }
@@ -418,7 +424,7 @@ final class AppModel: ObservableObject {
                 return
             }
             guard !Task.isCancelled, preparationID == requestID else { return }
-            scrollOffset = 0; textFinished = false
+            if settings.autoScroll { resetPrompter() }
             beginActivity()
             for remaining in stride(from: countdown, through: 1, by: -1) {
                 phase = .countdown(remaining)
@@ -451,7 +457,7 @@ final class AppModel: ObservableObject {
         countdownTask?.cancel(); countdownTask = nil
     }
     func togglePrompter() {
-        guard canScrollPrompter else { return }
+        guard canPlayPrompter else { return }
         if textFinished { scrollOffset = 0; textFinished = false }
         playing.toggle()
         if playing { setPrompterVisible(true) }
@@ -610,7 +616,7 @@ final class AppModel: ObservableObject {
             guard phase != .finishing else { return }
             audioProcessingProgress = nil
             fileName = name; phase = .recording
-            playing = workspace.showPrompter && hasScript && !scriptFitsViewport
+            playing = workspace.showPrompter && canPlayPrompter
         case .finishing(let warning):
             audioProcessingProgress = nil
             cancelPreparation(); phase = .finishing; playing = false; if let warning { notice = warning }
@@ -620,7 +626,9 @@ final class AppModel: ObservableObject {
         case .saved(let result, let warning):
             cancelPreparation()
             audioProcessingProgress = nil
-            phase = .idle; resetPrompter(); endActivity()
+            phase = .idle; endActivity()
+            playing = false
+            if settings.autoScroll { resetPrompter() }
             lastFile = result.url; fileName = result.url.lastPathComponent; seconds = result.duration; bytes = result.bytes
             savedFileMessage = warning == nil ? "Видео сохранено" : "Сохранена часть записи"
             if warning == nil && result.audioProcessingWarning != nil { savedFileMessage = "Видео сохранено с исходным звуком" }
@@ -719,8 +727,8 @@ final class AppModel: ObservableObject {
                 if !event.isARepeat { self.performPrimaryAction() }
             case 49 where plain:
                 if !event.isARepeat { self.togglePrompter() }
-            case 123 where plain: self.settings.speed = max(40, self.settings.speed - 5)
-            case 124 where plain: self.settings.speed = min(260, self.settings.speed + 5)
+            case 123 where plain && self.settings.autoScroll: self.settings.speed = max(40, self.settings.speed - 5)
+            case 124 where plain && self.settings.autoScroll: self.settings.speed = min(260, self.settings.speed + 5)
             case 126 where plain: self.rewindParagraph()
             case 125 where plain: self.rewindParagraph(forward: true)
             case 53:

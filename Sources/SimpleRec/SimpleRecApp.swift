@@ -31,7 +31,7 @@ struct SimpleRecApp: App {
                 Button(model.primaryTitle, action: model.performPrimaryAction)
                     .disabled(model.primaryDisabled || model.sheet != nil)
                 Button(model.prompterTitle, action: model.togglePrompter)
-                    .disabled(!model.canScrollPrompter || model.sheet != nil)
+                    .disabled(!model.canPlayPrompter)
                 Button("Вернуть текст в начало", action: model.resetPrompter)
                     .disabled(!model.canControlPrompter || model.sheet != nil)
                 Divider()
